@@ -48,6 +48,55 @@
     return JSON.parse(JSON.stringify(bp));
   }
 
+  // Hard caps: an editor or an import may not grow a blueprint without
+  // bound — every part is a non-sleeping body in a rebuilt world.
+  const MAX_PARTS = 120, MAX_LINKS = 240;
+
+  // Validate untrusted blueprint data (imported file, local save) and
+  // return a normalised clone, or null when anything is off. Kinds,
+  // finite numbers, unique usable ids, link endpoints that exist, and
+  // a nextId recomputed from the ids actually present — a file that
+  // lies about any of it never touches live state.
+  function validateBlueprint(raw, extraIds) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (!Array.isArray(raw.parts) || !Array.isArray(raw.links)) return null;
+    if (raw.parts.length > MAX_PARTS || raw.links.length > MAX_LINKS) return null;
+    const extra = new Set(extraIds || []);
+    const ids = new Set();
+    const finite = n => typeof n === 'number' && Number.isFinite(n);
+    const parts = [];
+    let maxNum = 0;
+    for (const p of raw.parts) {
+      if (!p || typeof p !== 'object') return null;
+      if (!PART_KINDS.includes(p.kind)) return null;
+      if (typeof p.id !== 'string' || !p.id || ids.has(p.id) || extra.has(p.id) || p.id === 'crate') return null;
+      if (!finite(p.x) || !finite(p.y) || (p.angle != null && !finite(p.angle))) return null;
+      if (Math.abs(p.x) > 20 || Math.abs(p.y) > 14) return null;
+      ids.add(p.id);
+      const m = /^p(\d+)$/.exec(p.id);
+      if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+      parts.push({ id: p.id, kind: p.kind, x: p.x, y: p.y, angle: p.angle || 0 });
+    }
+    const known = id => ids.has(id) || extra.has(id) || id === 'crate';
+    const links = [];
+    for (const l of raw.links) {
+      if (!l || typeof l !== 'object') return null;
+      if (!LINK_KINDS.includes(l.kind)) return null;
+      if (!known(l.a) || !known(l.b) || l.a === l.b) return null;
+      const pt = q => q && finite(q.x) && finite(q.y) ? { x: q.x, y: q.y } : null;
+      const aLocal = pt(l.aLocal), bLocal = pt(l.bLocal);
+      if (!aLocal || !bLocal) return null;
+      const link = { kind: l.kind, a: l.a, b: l.b, aLocal, bLocal };
+      if (l.kind === 'hinge') {
+        const pivot = pt(l.pivot);
+        if (!pivot) return null;
+        link.pivot = pivot;
+      }
+      links.push(link);
+    }
+    return { parts, links, nextId: maxNum + 1 };
+  }
+
   // Build a live world from a contract's statics + the player's blueprint.
   // Returns handles the game layer needs: crate body, per-key bodies, and
   // the winch/bolt objects the HUD reports on.
@@ -78,8 +127,12 @@
       if (!A || !B) continue;
       const rec = { spec: l, bodyA: A, bodyB: B };
       if (l.kind === 'bolt') {
-        rec.joint = harbour.addBolt(A, B, { maxForce: TOOLS.bolt.maxForce, breakTicks: TOOLS.bolt.breakTicks });
-        bolts.push(rec.joint); rec.bolt = rec.joint;
+        // One record contract everywhere: rec.joint is the Planck joint
+        // (erase, renderers and hit tests use joint methods), rec.bolt
+        // is the physics controller (broken state, strain ticks).
+        rec.bolt = harbour.addBolt(A, B, { maxForce: TOOLS.bolt.maxForce, breakTicks: TOOLS.bolt.breakTicks });
+        rec.joint = rec.bolt.joint;
+        bolts.push(rec.bolt);
       } else if (l.kind === 'hinge') {
         rec.joint = harbour.addHinge(A, B, l.pivot, {});
       } else if (l.kind === 'cable') {
@@ -103,7 +156,7 @@
     return { bodies, crate, winches, bolts, links };
   }
 
-  const api = { TOOLS, PART_KINDS, LINK_KINDS, CRATE, HEAVY_CRATE, emptyBlueprint, blueprintCost, cloneBlueprint, buildWorld };
+  const api = { TOOLS, PART_KINDS, LINK_KINDS, CRATE, HEAVY_CRATE, MAX_PARTS, MAX_LINKS, emptyBlueprint, blueprintCost, cloneBlueprint, validateBlueprint, buildWorld };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.TIDEWRIGHT_PARTS = api;
 })(typeof window !== 'undefined' ? window : globalThis);

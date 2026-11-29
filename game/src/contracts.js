@@ -57,20 +57,23 @@
     {
       id: 'heavy-reach',
       name: 'Contract 03 — Heavy Reach',
-      goal: 'Land the heavy crate on the stone ledge and leave it there as the tide falls.',
-      hint: 'Too heavy for the winch dry. The tide has to be under it before the drum can pull.',
+      goal: 'Lift the heavy crate onto the stone ledge and leave it resting there as the tide falls.',
+      hint: 'Dry, the crate beats the winch — 80 N against a 75 N drum. Rig from the gantry beam and the ledge post: let the flood get under it, lift, swing it over, set it down.',
       floorY: -6.5,
       statics: QUAYS.concat([
-        { id: 'plinth', x: -1, y: -4.35, hw: 1.1, hh: 2.15 },   // dry rock, top at -2.2
+        { id: 'plinth', x: 8.4, y: -4.35, hw: 1.1, hh: 2.15 },   // dry rock, top at -2.2
         { id: 'ledge', x: 11.95, y: -2.55, hw: 1.45, hh: 3.95 }, // stone ledge, top at 1.4
         { id: 'postM', x: 12.2, y: 1.95, hw: 0.16, hh: 0.55 },   // anchor post on the ledge
+        { id: 'gantry', x: 10.2, y: 2.72, hw: 3.4, hh: 0.12 },   // overhead beam, underside at 2.6
+        { id: 'gpost', x: 13.2, y: 2.0, hw: 0.12, hh: 0.6 },     // beam support, ledge top to beam
       ]),
-      crate: { x: -1, y: -1.75 },
+      crate: { x: 8.4, y: -1.75 },
       heavy: true,
       tide: { from: -3.0, to: 1.9, period: 66 },
       currentBias: 0,
       zone: { x0: 10.8, y0: 1.4, x1: 13.2, y1: 3.4 },
-      par: 10,
+      support: 'ledge',
+      par: 8,
       timeLimit: 200,
     },
     {

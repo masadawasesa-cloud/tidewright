@@ -46,6 +46,7 @@
     squash: 0, waterTrend: 0,
     reducedMotion: false, muted: Audio.isMuted(),
     showHelp: false, result: null,
+    zoom: 1, camX: 0, camY: 0.79, camPin: null,
     hit: [], best, time: 0,
   };
   try { S.reducedMotion = localStorage.getItem('tw-motion') === '1' || window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { /* ignore */ }
@@ -57,9 +58,28 @@
   function loadSaved(id) {
     try {
       const raw = localStorage.getItem('tw-bp-' + id);
-      if (raw) { const bp = JSON.parse(raw); if (bp && bp.parts && bp.links) return bp; }
+      if (raw) {
+        const contract = Contracts.find(c => c.id === id);
+        const extra = contract ? contract.statics.map(s => s.id) : [];
+        const bp = Parts.validateBlueprint(JSON.parse(raw), extra);
+        if (bp) return bp;
+      }
     } catch (e) { /* ignore */ }
     return Parts.emptyBlueprint();
+  }
+
+  // One lifecycle reset for every big transition (contract load, run,
+  // back to build): no half-finished gesture, ghost, selection or
+  // screenshot freeze may leak across it.
+  function clearTransient() {
+    S.pendingLink = null;
+    S.selection = null;
+    S.ghost = null;
+    Editor.clearDrag();
+    S.frozen = false;
+    S.camPin = null;
+    accumulator = 0;
+    wetState.clear();
   }
 
   // ---- undo ------------------------------------------------------------------
@@ -82,7 +102,7 @@
     afterBlueprintChange('Redone.');
   }
   function afterBlueprintChange(msg) {
-    S.pendingLink = null; S.selection = null;
+    S.pendingLink = null; S.selection = null; Editor.clearDrag();
     rebuild();
     if (msg) setMessage(msg, 'info');
     save();
@@ -106,14 +126,15 @@
     S.blueprint = loadSaved(S.contract.id);
     undoStack.length = 0; redoStack.length = 0;
     S.mode = 'build'; S.paused = false; S.result = null; S.hold = 0; S.runTime = 0;
-    S.pendingLink = null; S.selection = null;
     rebuild();
+    clearTransient();
     S.screen = 'game';
     setMessage(S.contract.goal, 'info', S.contract.hint);
   }
 
   function startRun() {
     rebuild();
+    clearTransient();
     S.mode = 'run'; S.paused = false; S.runTime = 0; S.hold = 0; S.result = null;
     setMessage('The tide is running. Click a winch drum to reel, hold, or pay out.', 'info',
       S.contract.id === 'free-harbour' ? 'Free harbour — no clock, no zone. Reset when you are done.' : S.contract.hint);
@@ -123,7 +144,15 @@
   function resetToBuild() {
     S.mode = 'build'; S.paused = false; S.result = null; S.hold = 0; S.runTime = 0;
     rebuild();
+    clearTransient();
     setMessage('Back on the slipway — your blueprint, exactly as you left it.', 'info', S.contract.hint);
+  }
+
+  function backToContracts() {
+    S.screen = 'title';
+    S.mode = 'build'; S.paused = false; S.result = null; S.showHelp = false;
+    rebuild();
+    clearTransient();
   }
 
   function finishRun(failed) {
@@ -240,18 +269,37 @@
       }
     }
 
-    // Success: the tested rule.
+    // Bolt strain is audible before it is visible: a bolt whose
+    // overload counter is running creaks.
+    for (const rec of S.built.links) {
+      if (rec.spec.kind !== 'bolt' || !rec.bolt || rec.bolt.broken) continue;
+      if (rec.bolt.overTicks > 0 && !rec.creakSeen) { rec.creakSeen = true; Audio.creak(); }
+      else if (rec.bolt.overTicks === 0) rec.creakSeen = false;
+    }
+
+    // Success: the tested rule. The hold is a full two seconds,
+    // continuous — the moment the crate leaves the zone or stirs, the
+    // count starts over. A contract with a named support also demands
+    // the crate actually rest on it, not dangle in the zone on a rope.
     const c = S.contract;
     if (c.zone) {
       const crate = S.built.crate;
       const p = crate.getPosition(), v = crate.getLinearVelocity();
       const inside = p.x >= c.zone.x0 && p.x <= c.zone.x1 && p.y >= c.zone.y0 && p.y <= c.zone.y1;
       const calm = Math.hypot(v.x, v.y) < 0.2 && Math.abs(crate.getAngularVelocity()) < 0.3;
-      if (inside && calm) {
+      let supported = true;
+      if (c.support && S.built.bodies[c.support]) {
+        supported = false;
+        const supportBody = S.built.bodies[c.support];
+        for (let e = crate.getContactList(); e; e = e.next) {
+          if (e.other === supportBody && e.contact && e.contact.isTouching()) { supported = true; break; }
+        }
+      }
+      if (inside && calm && supported) {
         S.hold += dt;
         if (S.hold >= 2) { finishRun(false); return; }
       } else {
-        S.hold = Math.max(0, S.hold - dt);
+        S.hold = 0;
       }
       if (c.timeLimit && S.runTime > c.timeLimit) { finishRun(true); return; }
     }
@@ -274,6 +322,9 @@
     if (id.startsWith('tool:')) { S.tool = id.slice(5); S.pendingLink = null; Audio.click(); return; }
     if (id.startsWith('contract:')) { loadContract(parseInt(id.slice(9), 10)); Audio.click(); return; }
     switch (id) {
+      case 'act:contracts': backToContracts(); Audio.click(); break;
+      case 'act:zoomin': S.zoom = Math.min(2.05, S.zoom * 1.45); Audio.click(); break;
+      case 'act:zoomout': S.zoom = Math.max(1, S.zoom / 1.45); Audio.click(); break;
       case 'act:run': startRun(); break;
       case 'act:reset': resetToBuild(); Audio.click(); break;
       case 'act:edit': resetToBuild(); Audio.click(); break;
@@ -303,10 +354,20 @@
 
   canvas.addEventListener('pointerdown', ev => {
     Audio.unlock();
+    try { canvas.setPointerCapture(ev.pointerId); } catch (e) { /* older browser */ }
     const pos = canvasPos(ev);
     S.mouse.sx = pos.x; S.mouse.sy = pos.y;
     const w = Render.toWorld(pos.x, pos.y);
     S.mouse.wx = w.x; S.mouse.wy = w.y;
+    // The help panel is a modal layer: while it is up, only its own
+    // CLOSE answers — a click anywhere else just closes it, and no
+    // control underneath ever sees the click.
+    if (S.showHelp) {
+      const hit = hitAt(pos.x, pos.y);
+      if (hit === 'act:help') handleAction(hit);
+      else S.showHelp = false;
+      return;
+    }
     if (ev.button === 2) {
       if (S.screen === 'game' && S.mode === 'build') {
         const keep = S.tool; S.tool = 'erase';
@@ -318,7 +379,6 @@
     const hit = hitAt(pos.x, pos.y);
     if (hit) { handleAction(hit); return; }
     if (S.screen === 'title') return;
-    if (S.showHelp) { S.showHelp = false; return; }
     if (S.mode === 'build') Editor.pointerDown(S, w.x, w.y);
     else if (S.mode === 'run' && !S.paused) Editor.runClick(S, w.x, w.y);
   });
@@ -329,21 +389,29 @@
     S.mouse.wx = w.x; S.mouse.wy = w.y;
     if (S.screen === 'game' && S.mode === 'build') Editor.pointerMove(S, w.x, w.y);
   });
-  canvas.addEventListener('pointerup', () => { if (S.mode === 'build') Editor.pointerUp(S); });
+  function endPointer() { if (S.mode === 'build') Editor.pointerUp(S); else Editor.clearDrag(); }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  window.addEventListener('pointerup', endPointer);
+  window.addEventListener('blur', () => Editor.clearDrag());
   canvas.addEventListener('contextmenu', ev => ev.preventDefault());
   document.getElementById('importFile').addEventListener('change', ev => {
     const file = ev.target.files[0];
     if (!file) return;
     file.text().then(txt => {
+      // Transactional: parse and validate fully, and only then touch
+      // live state. A bad file leaves the current blueprint untouched.
+      let bp = null;
       try {
-        const bp = JSON.parse(txt);
-        if (!bp || !Array.isArray(bp.parts) || !Array.isArray(bp.links)) throw new Error('shape');
-        pushUndo();
-        S.blueprint = bp;
-        afterBlueprintChange('Blueprint imported.');
-      } catch (e) {
-        setMessage('That file is not a TIDEWRIGHT blueprint.', 'bad');
+        bp = Parts.validateBlueprint(JSON.parse(txt), S.contract.statics.map(s => s.id));
+      } catch (e) { bp = null; }
+      if (!bp || S.mode !== 'build') {
+        setMessage('That file is not a TIDEWRIGHT blueprint — your current design is untouched.', 'bad');
+        return;
       }
+      pushUndo();
+      S.blueprint = bp;
+      afterBlueprintChange('Blueprint imported.');
     });
     ev.target.value = '';
   });
@@ -351,8 +419,26 @@
   window.addEventListener('keydown', ev => {
     if (ev.key === 'm' || ev.key === 'M') { Audio.unlock(); S.muted = Audio.toggleMute(); return; }
     if (S.screen !== 'game') return;
-    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') { ev.preventDefault(); ev.shiftKey ? redo() : undo(); return; }
-    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'y') { ev.preventDefault(); redo(); return; }
+    // While Help is up it owns the keyboard: close keys only.
+    if (S.showHelp) {
+      if (ev.key === 'h' || ev.key === 'H' || ev.key === '?' || ev.key === 'Escape') S.showHelp = false;
+      return;
+    }
+    if (ev.key === 'Escape') { backToContracts(); return; }
+    if (ev.key === '+' || ev.key === '=') { S.zoom = Math.min(2.05, S.zoom * 1.45); return; }
+    if (ev.key === '-' || ev.key === '_') { S.zoom = Math.max(1, S.zoom / 1.45); return; }
+    // Undo/redo are build-mode hands. During a run they would rebuild
+    // the world under a live contract clock — refused, not half-done.
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
+      ev.preventDefault();
+      if (S.mode === 'build') { ev.shiftKey ? redo() : undo(); }
+      return;
+    }
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'y') {
+      ev.preventDefault();
+      if (S.mode === 'build') redo();
+      return;
+    }
     if (S.mode === 'build') {
       const toolKeys = { 1: 'timber', 2: 'steel', 3: 'float', 4: 'ballast', 5: 'bolt', 6: 'hinge', 7: 'cable', 8: 'winch', v: 'move', e: 'erase' };
       if (toolKeys[ev.key]) { S.tool = toolKeys[ev.key]; S.pendingLink = null; return; }
@@ -401,10 +487,29 @@
     }
     return bp;
   }
+  function bigRaftBlueprint(contract) {
+    // The collar, grown: two outrigger floats bolted to the side floats
+    // and a deck timber lashed across the top — a raft with a real
+    // silhouette, staged big in the cover frame.
+    const bp = collarBlueprint(contract);
+    const c = contract.crate;
+    const [leftFloat, rightFloat, topFloat] = bp.parts;
+    const deckId = 'p' + bp.nextId++;
+    bp.parts.push({ id: deckId, kind: 'timber', x: c.x, y: c.y + 0.95, angle: 0 });
+    bp.links.push({ kind: 'bolt', a: topFloat.id, b: deckId, aLocal: { x: 0, y: 0 }, bLocal: { x: 0, y: 0 } });
+    for (const [dx, host] of [[-2.25, leftFloat], [2.25, rightFloat]]) {
+      const id = 'p' + bp.nextId++;
+      bp.parts.push({ id, kind: 'float', x: c.x + dx, y: c.y + 0.05, angle: 0 });
+      bp.links.push({ kind: 'bolt', a: host.id, b: id, aLocal: { x: 0, y: 0 }, bLocal: { x: 0, y: 0 } });
+    }
+    return bp;
+  }
+
   function stageShot(name) {
     if (name === 'cover') {
       loadContract(0);
-      S.blueprint = collarBlueprint(S.contract);
+      S.blueprint = bigRaftBlueprint(S.contract);
+      S.zoom = 2.05;
       startRun();
       let guard = 0;
       while (guard++ < 60 * 45) {
@@ -413,45 +518,84 @@
         if (S.harbour.waterY > 0.3 && p.x > 4.2) break;
       }
       S.frozen = true;
+      const p = S.built.crate.getPosition();
+      S.camX = p.x; S.camY = p.y + 0.6;
       setMessage(S.contract.goal, 'info', 'Mid-lift on the flood — the raft is doing the carrying.');
     } else if (name === 'build') {
       loadContract(1);
       S.blueprint = collarBlueprint(S.contract);
+      // A hinged timber arm off the crate, plus the working winch rig:
+      // the build frame shows three connector kinds at once.
+      const c = S.contract.crate;
+      const armId = 'p' + S.blueprint.nextId++;
+      S.blueprint.parts.push({ id: armId, kind: 'timber', x: c.x - 1.55, y: c.y + 0.7, angle: 0.35 });
+      S.blueprint.links.push({ kind: 'hinge', a: 'crate', b: armId, aLocal: { x: -0.3, y: 0.3 }, bLocal: { x: 0.8, y: 0 }, pivot: { x: c.x - 0.72, y: c.y + 0.62 } });
       S.blueprint.links.push({ kind: 'winch', a: 'postR', b: 'crate', aLocal: { x: 0, y: 0.2 }, bLocal: { x: 0.3, y: 0.3 } });
       rebuild(); S.cost = Parts.blueprintCost(S.blueprint);
-      S.tool = 'winch';
-      S.mouse.wx = -2; S.mouse.wy = -3.4;
-      S.selection = { body: S.built.bodies.crate };
+      S.zoom = 2.05;
+      S.camPin = { x: -6.2, y: -4.4 };
+      S.camX = S.camPin.x; S.camY = S.camPin.y;
+      S.tool = 'float';
+      S.mouse.wx = -5.0; S.mouse.wy = -4.6;
+      S.mouse.sx = Render.sx(-0.5); S.mouse.sy = Render.sy(-3.2);
+      Editor.updateGhost(S);
+      S.selection = { body: S.built.bodies[armId], partId: armId };
       setMessage('Rig the winch from the far post — the ebb will not wait.', 'info', S.contract.hint);
     } else if (name === 'stress') {
       loadContract(1);
       // An honest overload: one bolt at the post carries a timber beam and
       // a chain of thirteen ballast blocks — about 136 N through a bolt
       // rated at 130. It lets go almost at once, and keeps letting go.
+      // The beam now touches the post it hangs from.
       const bp = Parts.emptyBlueprint();
       const beamId = 'p' + bp.nextId++;
-      bp.parts.push({ id: beamId, kind: 'timber', x: 12.4, y: 2.0, angle: 0 });
+      bp.parts.push({ id: beamId, kind: 'timber', x: 13.3, y: 2.0, angle: 0 });
       bp.links.push({ kind: 'bolt', a: 'postR', b: beamId, aLocal: { x: 0, y: 0 }, bLocal: { x: 0, y: 0 } });
       let prev = beamId;
       for (let i = 0; i < 13; i++) {
         const id = 'p' + bp.nextId++;
-        bp.parts.push({ id, kind: 'ballast', x: 11.9, y: 1.3 - i * 0.58, angle: 0 });
+        bp.parts.push({ id, kind: 'ballast', x: 12.9, y: 1.3 - i * 0.58, angle: 0 });
         bp.links.push({ kind: 'bolt', a: prev, b: id, aLocal: { x: 0, y: 0 }, bLocal: { x: 0, y: 0 } });
         prev = id;
       }
       S.blueprint = bp;
       startRun();
+      S.zoom = 2.05;
+      S.camPin = { x: 9, y: 0.85 };
+      S.camX = S.camPin.x; S.camY = S.camPin.y;
       let guard = 0;
       while (guard++ < 60 * 20 && S.harbour.brokenBolts.length === 0) stepRun(P.STEP);
       for (let i = 0; i < 30; i++) stepRun(P.STEP);
       S.frozen = true;
       setMessage('A bolt let go — thirteen ballast blocks were more than one bolt could swear to.', 'bad');
     } else if (name === 'result') {
-      loadContract(0);
-      S.blueprint = collarBlueprint(S.contract);
+      // The repaired Heavy Reach, delivered: gantry lift, swing, set-down.
+      loadContract(2);
+      const bp = Parts.emptyBlueprint();
+      bp.links.push({ kind: 'winch', a: 'gantry', b: 'crate', aLocal: { x: -2.6, y: -0.12 }, bLocal: { x: 0, y: 0.35 } });
+      bp.links.push({ kind: 'winch', a: 'postM', b: 'crate', aLocal: { x: 0, y: 0.2 }, bLocal: { x: 0.3, y: 0.3 } });
+      S.blueprint = bp;
       startRun();
-      let guard = 0;
-      while (guard++ < 60 * 60 && S.mode === 'run') stepRun(P.STEP);
+      S.zoom = 2.05;
+      S.camPin = { x: 7.1, y: 4.2 };
+      S.camX = S.camPin.x; S.camY = S.camPin.y;
+      S.built.winches[1].mode = 'hold';
+      let phase = 0, guard = 0;
+      while (guard++ < 60 * 120 && S.mode === 'run') {
+        stepRun(P.STEP);
+        const p = S.built.crate.getPosition(), v = S.built.crate.getLinearVelocity();
+        const [gantry, ledge] = S.built.winches;
+        if (phase === 0 && p.y > 0.6) { ledge.mode = 'in'; phase = 1; }
+        else if (phase === 1 && p.x > 10.85 && p.y > 1.15) { gantry.mode = 'out'; ledge.mode = 'out'; phase = 2; }
+        else if (phase === 2) {
+          let resting = false;
+          for (let e = S.built.crate.getContactList(); e; e = e.next) {
+            if (e.other === S.built.bodies.ledge && e.contact && e.contact.isTouching()) resting = true;
+          }
+          if (resting && Math.hypot(v.x, v.y) < 0.3) { gantry.mode = 'hold'; ledge.mode = 'hold'; phase = 3; }
+        }
+        if (phase === 1) gantry.mode = 'out';
+      }
     }
     window.__twShot = name;
   }
@@ -463,10 +607,15 @@
     try { stageShot(params.get('shot')); } catch (e) { window.__twShotError = String(e && e.message || e); }
   }
   window.__tw = {
-    state: () => ({ screen: S.screen, mode: S.mode, contract: S.contract.id, cost: S.cost, hold: S.hold, runTime: S.runTime }),
+    state: () => ({
+      screen: S.screen, mode: S.mode, contract: S.contract.id, cost: S.cost, hold: S.hold, runTime: S.runTime,
+      parts: S.blueprint.parts.length, links: S.blueprint.links.length, help: S.showHelp, zoom: S.zoom,
+    }),
     load: i => loadContract(i),
     run: () => startRun(),
     setBlueprint: bp => { S.blueprint = bp; rebuild(); },
+    blueprint: () => JSON.parse(JSON.stringify(S.blueprint)),
+    toScreen: (x, y) => ({ x: Render.sx(x), y: Render.sy(y) }),
   };
 
   let last = performance.now();
@@ -480,6 +629,23 @@
       senseEffects(dt);
     }
     updateEffects(dt);
+    // Camera: zoomed out it frames the whole basin; zoomed in it
+    // eases after the crate, clamped so the view stays in the world.
+    {
+      let tx = 0, ty = 0.79;
+      if (S.camPin) { tx = S.camPin.x; ty = S.camPin.y; }
+      else if (S.screen === 'game' && S.zoom > 1.01 && S.built && S.built.crate) {
+        const cp = S.built.crate.getPosition();
+        tx = cp.x; ty = cp.y + 0.6;
+      }
+      const scale = S.screen === 'game' ? 31 * S.zoom : 31;
+      const hw = (1085 / 2) / scale, hh = (596 / 2) / scale;
+      tx = Math.max(-17.5 + hw, Math.min(17.5 - hw, tx));
+      ty = Math.max(-8.2 + hh, Math.min(10.4 - hh, ty));
+      S.camX += (tx - S.camX) * 0.07;
+      S.camY += (ty - S.camY) * 0.07;
+      Render.setView(scale, S.camX, S.camY);
+    }
     Render.draw(ctx, S);
     requestAnimationFrame(frame);
   }

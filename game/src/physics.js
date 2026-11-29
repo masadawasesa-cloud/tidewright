@@ -182,14 +182,20 @@
         return j;
       };
 
-      // Winch: a stiff distance joint whose length the motor shortens at
-      // a fixed rate while the load is within rating. The motor is rated on the hanging load: the share of the load
-      // body's effective weight that acts along the cable. Effective
+      // Winch: a stiff distance joint worked one-sidedly — its length
+      // is set every step to the smaller of the drum's target and the
+      // actual span, so it pulls and holds when the cable is taut and
+      // exerts nothing at all when the span is shorter (slack cable
+      // pushes nothing, ever). The motor shortens the target at a
+      // fixed rate while the load is within rating. The motor is rated on the hanging load: the
+      // share of the load ASSEMBLY's effective weight that acts along
+      // the cable. The assembly is whatever is jointed to the load end
+      // (bolted floats count, a second winch to a post makes the crate
+      // the load between two anchors), and the rating is symmetric —
+      // which end the player clicked first changes nothing. Effective
       // weight is gravity minus buoyancy, so a load the tide is already
-      // lifting is a load the winch can move — the harbour does the heavy
-      // work. (Neither raw signal reads honestly: a spring joint's
-      // reaction force understates its load, a rigid joint's spikes while
-      // reeling, and a stiff cable's stretch is millimetres.)
+      // lifting is a load the winch can move — the harbour does the
+      // heavy work.
       harbour.addWinch = function (bodyA, localA, bodyB, localB, spec) {
         const a = bodyA.getWorldPoint(new Vec2(localA.x, localA.y));
         const b = bodyB.getWorldPoint(new Vec2(localB.x, localB.y));
@@ -200,19 +206,57 @@
           localAnchorB: new Vec2(localB.x, localB.y),
           length: startLen,
           // Stiff spring, not rigid: Planck's rigid distance joint lags
-          // badly when its length changes every step, while 30 Hz tracks
-          // reeling within a centimetre and still holds a stalled load.
+          // badly when its length changes every step, while 30 Hz
+          // tracks reeling within a centimetre and holds a stalled
+          // load. Worked one-sidedly (see update), it never pushes.
           frequencyHz: 30,
           dampingRatio: 1.0,
           collideConnected: false,
         }));
+        // Effective weight of one body: gravity minus the buoyancy the
+        // physics actually applies to it (floaters only).
+        function effWeightOf(body) {
+          const weight = body.getMass() * Math.abs(harbour.gravity);
+          if (!(body.getUserData() || {}).floats) return weight;
+          let submerged = 0;
+          for (let f = body.getFixtureList(); f; f = f.getNext()) {
+            const pts = fixtureWorldPoints(body, f);
+            if (!pts.length) continue;
+            const s = submergedPart(pts, harbour.waterY);
+            if (s) submerged += s.area;
+          }
+          return Math.max(0, weight - WATER_DENSITY * Math.abs(harbour.gravity) * submerged);
+        }
+        // Walk the assembly jointed to `start`, never crossing this
+        // winch's own joint and never entering a static body. Returns
+        // the assembly's total effective weight and whether a static
+        // body (an anchor) is adjacent to it.
+        function sideLoad(start, ownJoint) {
+          const seen = new Set([start]);
+          const stack = [start];
+          let weight = 0, anchored = false;
+          while (stack.length) {
+            const b = stack.pop();
+            if (b.getType() === 'dynamic') weight += effWeightOf(b);
+            for (let e = b.getJointList(); e; e = e.next) {
+              if (e.joint === ownJoint) continue;
+              const o = e.other;
+              if (!o) continue;
+              if (o.getType() === 'static') { anchored = true; continue; }
+              if (!seen.has(o)) { seen.add(o); stack.push(o); }
+            }
+          }
+          return { weight, anchored };
+        }
         const winch = {
           joint: j,
           bodyA, bodyB,
           localA: { x: localA.x, y: localA.y },
           localB: { x: localB.x, y: localB.y },
           minLength: spec.minLength,
-          maxLength: startLen,          // the drum cannot pay out past this
+          // The drum carries spare cable: it can pay out past the
+          // as-rigged length, but never past the spare on the drum.
+          maxLength: startLen * 1.25,
           mode: 'in',                   // 'in' reel, 'hold', 'out' pay out
           rate: spec.rate,              // metres per second of shortening
           maxForce: spec.maxForce,      // newtons the motor is rated for
@@ -225,40 +269,48 @@
             const dx = bw.x - aw.x, dy = bw.y - aw.y;
             const len = Math.hypot(dx, dy) || 1e-6;
             const alongGravity = Math.abs(dy / len); // 1 when vertical
-            let submerged = 0;
-            for (let f = this.bodyB.getFixtureList(); f; f = f.getNext()) {
-              const pts = fixtureWorldPoints(this.bodyB, f);
-              if (!pts.length) continue;
-              const s = submergedPart(pts, harbour.waterY);
-              if (s) submerged += s.area;
+            const aStatic = this.bodyA.getType() === 'static';
+            const bStatic = this.bodyB.getType() === 'static';
+            let load;
+            if (aStatic && bStatic) load = Infinity;
+            else if (aStatic) load = sideLoad(this.bodyB, j).weight;
+            else if (bStatic) load = sideLoad(this.bodyA, j).weight;
+            else {
+              const la = sideLoad(this.bodyA, j), lb = sideLoad(this.bodyB, j);
+              // Two free assemblies draw together: the motor works
+              // against whichever side yields. An anchored side is the
+              // fixed point, so the other side is the load.
+              load = la.anchored && !lb.anchored ? lb.weight
+                : lb.anchored && !la.anchored ? la.weight
+                : Math.min(la.weight, lb.weight);
             }
-            const weight = this.bodyB.getMass() * Math.abs(harbour.gravity);
-            const lift = WATER_DENSITY * Math.abs(harbour.gravity) * submerged;
-            return Math.max(0, weight - lift) * alongGravity;
+            return load * alongGravity;
           },
           update(dt) {
             if (this.mode === 'out') {
               if (this.target < this.maxLength) {
                 this.target = Math.min(this.maxLength, this.target + this.rate * dt);
-                j.setLength(this.target);
               }
-              return;
-            }
-            if (this.mode !== 'in' || this.target <= this.minLength) return;
-            {
+            } else if (this.mode === 'in' && this.target > this.minLength) {
               const tension = this.tensionNow();
               if (tension > this.maxForce) {
-                this.overTicks++;
-                if (this.overTicks >= 5) this.stalled = true;
-              } else if (tension < this.maxForce * 0.85) {
-                this.overTicks = 0;
-                this.stalled = false;
+                this.overTicks = Math.min(6, this.overTicks + 1);
+              } else {
+                this.overTicks = Math.max(0, this.overTicks - 1);
               }
+              this.stalled = this.overTicks >= 5;
               if (!this.stalled) {
                 this.target = Math.max(this.minLength, this.target - this.rate * dt);
-                j.setLength(this.target);
               }
+            } else {
+              this.stalled = false;
             }
+            // One-sided work: the joint's length never exceeds the
+            // actual span, so a slack winch cable is just a cable.
+            const aw = this.bodyA.getWorldPoint(new Vec2(this.localA.x, this.localA.y));
+            const bw = this.bodyB.getWorldPoint(new Vec2(this.localB.x, this.localB.y));
+            const dist = Math.hypot(bw.x - aw.x, bw.y - aw.y);
+            j.setLength(Math.min(dist, this.target));
           },
         };
         harbour.winches.push(winch);
@@ -320,11 +372,15 @@
         for (const b of harbour.floaters) {
           if (b.isAwake()) harbour.applyBuoyancy(b);
         }
-        world.step(dt, 8, 3);
-        // Winches and bolts read the reaction forces of the step just
-        // solved: a joint that has never solved has no force to read, and
-        // a motor's decision belongs after the load is measured anyway.
+        // Winches decide BEFORE the step: their load model is analytic
+        // (positions and masses, not reaction forces), and the joint
+        // length for this step — the one-sided span — must be set
+        // before the solver sees it, or a slack cable gets one stiff
+        // step in which to push.
         for (const w of harbour.winches) w.update(dt);
+        world.step(dt, 8, 3);
+        // Bolts read the reaction forces of the step just solved: a
+        // joint that has never solved has no force to read.
         for (const bolt of harbour.bolts) bolt.update(dt);
       };
 

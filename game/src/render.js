@@ -13,9 +13,16 @@
 
 (function (global) {
   const W = 1280, H = 720;
-  const SCALE = 31;                       // pixels per metre
-  const OX = 150, OY = 54;                // screen pos of world (-17.5, 10.4)
+  // Camera: a scale and the world point held at the field's centre.
+  // At the default view this reproduces the original fixed framing
+  // exactly (31 px/m, basin centre); zooming raises the scale and the
+  // game eases the centre after the crate.
+  let SCALE = 31;                         // pixels per metre
+  let CAMX = 0, CAMY = 0.79;              // world point at field centre
+  const CXS = 692.5, CYS = 352;           // field centre, screen px
   const FIELD = { x: 150, y: 54, w: 1085, h: 596 };
+
+  function setView(scale, camX, camY) { SCALE = scale; CAMX = camX; CAMY = camY; }
 
   const COL = {
     ink: '#1d2a33', inkDeep: '#101a20', paper: '#f3e9d2', paperDim: '#cdbfa3',
@@ -26,9 +33,9 @@
     good: '#7fc76a', warn: '#f0b23e', stone: '#6f7a80', stoneDark: '#4c565d',
   };
 
-  function sx(wx) { return OX + (wx + 17.5) * SCALE; }
-  function sy(wy) { return OY + (10.4 - wy) * SCALE; }
-  function toWorld(px, py) { return { x: (px - OX) / SCALE - 17.5, y: 10.4 - (py - OY) / SCALE }; }
+  function sx(wx) { return CXS + (wx - CAMX) * SCALE; }
+  function sy(wy) { return CYS + (CAMY - wy) * SCALE; }
+  function toWorld(px, py) { return { x: CAMX + (px - CXS) / SCALE, y: CAMY - (py - CYS) / SCALE }; }
 
   function rect(ctx, x, y, w, h, fill) {
     ctx.fillStyle = fill; ctx.fillRect(x, y, w, h);
@@ -186,7 +193,7 @@
       ctx.restore();
       if (S.contract && S.contract.heavy) {
         ctx.fillStyle = 'rgba(243,233,210,0.9)';
-        ctx.font = '700 9px Verdana'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.font = '700 9px Verdana, system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText('HEAVY', 0, hpx / 2 - 8);
       }
     }
@@ -214,23 +221,27 @@
     ctx.lineWidth = isWinch ? 2.4 : 1.8;
     ctx.beginPath(); ctx.moveTo(ax, ay); ctx.quadraticCurveTo(mx, my, bx, by); ctx.stroke();
     if (isWinch) {
-      // Drum at the A end + state tag.
+      // Drum at the A end + state tag. The spokes turn with the cable
+      // on the drum: reeling in visibly winds the drum.
       ctx.save();
       ctx.translate(ax, ay);
       ctx.fillStyle = '#54432a'; ctx.strokeStyle = COL.inkDeep; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.arc(0, 0, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.save();
+      if (rec.winch) ctx.rotate(-rec.winch.target * 1.5);
       ctx.strokeStyle = '#d8c9a3';
       ctx.beginPath(); ctx.moveTo(-5, 0); ctx.lineTo(5, 0); ctx.moveTo(0, -5); ctx.lineTo(0, 5); ctx.stroke();
+      ctx.restore();
       ctx.restore();
       if (S.mode === 'run' || S.mode === 'done') {
         const w = rec.winch;
         const label = w.stalled ? 'STALLED' : (w.mode === 'in' ? 'REEL' : w.mode === 'out' ? 'PAY OUT' : 'HOLD');
         const colour = w.stalled ? COL.accent : COL.paper;
-        ctx.font = '700 9px Verdana';
+        ctx.font = '700 9px Verdana, system-ui, sans-serif';
         const tw = ctx.measureText(label).width + 8;
         ctx.fillStyle = 'rgba(13,20,24,0.78)';
         ctx.fillRect(ax - tw / 2, ay - 26, tw, 13);
-        text(ctx, label, ax, ay - 19, '700 9px Verdana', colour, 'center');
+        text(ctx, label, ax, ay - 19, '700 9px Verdana, system-ui, sans-serif', colour, 'center');
       }
     }
   }
@@ -238,8 +249,10 @@
   function drawBoltHinge(ctx, S, rec) {
     if (rec.spec.kind === 'bolt') {
       if (rec.bolt && rec.bolt.broken) return;
-      const p = rec.bodyB.getPosition();
-      const x = sx(p.x), y = sy(p.y);
+      // The marker sits between the two bodies it joins — the joint it
+      // names — not at one body's centre.
+      const pa = rec.bodyA.getPosition(), pb = rec.bodyB.getPosition();
+      const x = sx((pa.x + pb.x) / 2), y = sy((pa.y + pb.y) / 2);
       let colour = '#cfd8dd';
       if (S.mode === 'run' && rec.bolt) {
         try {
@@ -288,7 +301,7 @@
       // Surface: two travelling sines + a bright crest line.
       ctx.beginPath();
       for (let x = FIELD.x; x <= FIELD.x + FIELD.w; x += 6) {
-        const wxm = (x - OX) / SCALE;
+        const wxm = toWorld(x, 0).x;
         const yy = wy + Math.sin(wxm * 1.4 + S.time * 1.7) * 1.6 + Math.sin(wxm * 3.9 - S.time * 2.6) * 0.9;
         if (x === FIELD.x) ctx.moveTo(x, yy); else ctx.lineTo(x, yy);
       }
@@ -310,12 +323,12 @@
     ctx.fillRect(x, y, w, h);
     ctx.strokeStyle = opts.active ? COL.seaLight : 'rgba(205,191,163,0.5)';
     ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
-    text(ctx, label, x + w / 2, y + h / 2 + 0.5, opts.font || '700 12px Verdana', opts.colour || COL.paper, 'center');
+    text(ctx, label, x + w / 2, y + h / 2 + 0.5, opts.font || '700 12px Verdana, system-ui, sans-serif', opts.colour || COL.paper, 'center');
   }
 
   function drawToolbar(ctx, S) {
     rect(ctx, 0, 46, 142, H - 46, 'rgba(13,20,24,0.96)');
-    text(ctx, 'TOOLS', 12, 62, '700 11px Verdana', COL.paperDim);
+    text(ctx, 'TOOLS', 12, 62, '700 11px Verdana, system-ui, sans-serif', COL.paperDim);
     const tools = [
       ['timber', 'Timber', '1'], ['steel', 'Steel', '2'], ['float', 'Float', '2'], ['ballast', 'Ballast', '1'],
       ['bolt', 'Bolt', '1'], ['hinge', 'Hinge', '1'], ['cable', 'Cable', '1'], ['winch', 'Winch', '3'],
@@ -340,8 +353,8 @@
       else if (id === 'cable') { ctx.strokeStyle = '#d8c9a3'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-12, 4); ctx.quadraticCurveTo(0, -8, 12, 4); ctx.stroke(); }
       else if (id === 'winch') { ctx.fillStyle = '#54432a'; ctx.beginPath(); ctx.arc(0, 0, 8, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = '#d8c9a3'; ctx.beginPath(); ctx.moveTo(-5, 0); ctx.lineTo(5, 0); ctx.stroke(); }
       ctx.restore();
-      text(ctx, label, 48, y + 16, '700 12px Verdana', COL.paper);
-      text(ctx, 'cost ' + cost, 48, y + 31, '10px Verdana', COL.paperDim);
+      text(ctx, label, 48, y + 16, '700 12px Verdana, system-ui, sans-serif', COL.paper);
+      text(ctx, 'cost ' + cost, 48, y + 31, '10px Verdana, system-ui, sans-serif', COL.paperDim);
       y += 46;
     }
     y += 4;
@@ -351,25 +364,26 @@
       ctx.fillStyle = active ? '#3d6a7d' : 'rgba(35,54,64,0.7)';
       ctx.fillRect(8, y, 126, 32);
       ctx.strokeStyle = 'rgba(205,191,163,0.3)'; ctx.strokeRect(8.5, y + 0.5, 125, 31);
-      text(ctx, label, 71, y + 17, '700 11px Verdana', COL.paper, 'center');
+      text(ctx, label, 71, y + 17, '700 11px Verdana, system-ui, sans-serif', COL.paper, 'center');
       y += 38;
     }
-    text(ctx, 'R rotate · Del remove', 12, y + 12, '10px Verdana', COL.paperDim);
-    text(ctx, 'Ctrl+Z undo', 12, y + 26, '10px Verdana', COL.paperDim);
+    text(ctx, 'R rotate · Del remove', 12, y + 12, '10px Verdana, system-ui, sans-serif', COL.paperDim);
+    text(ctx, 'Ctrl+Z undo · H help', 12, y + 26, '10px Verdana, system-ui, sans-serif', COL.paperDim);
+    text(ctx, '1–8 tools · V move · E erase', 12, y + 40, '10px Verdana, system-ui, sans-serif', COL.paperDim);
   }
 
   function drawTopBar(ctx, S) {
     rect(ctx, 0, 0, W, 46, 'rgba(13,20,24,0.97)');
-    if (S.screen !== 'title') text(ctx, 'TIDEWRIGHT', 14, 23, '700 19px Georgia', COL.paper);
+    if (S.screen !== 'title') text(ctx, 'TIDEWRIGHT', 14, 23, '700 19px Georgia, "Times New Roman", serif', COL.paper);
     if (S.screen === 'game') {
-      text(ctx, S.contract.name, 176, 17, '700 13px Georgia', COL.paper);
-      text(ctx, S.contract.goal, 176, 34, '11px Verdana', COL.paperDim);
+      text(ctx, S.contract.name, 176, 17, '700 13px Georgia, "Times New Roman", serif', COL.paper);
+      text(ctx, S.contract.goal, 176, 34, '11px Verdana, system-ui, sans-serif', COL.paperDim);
       // Timer + cost.
       if (S.contract.timeLimit) {
         const left = Math.max(0, S.contract.timeLimit - S.runTime);
         const mm = Math.floor(left / 60), ss = Math.floor(left % 60);
         text(ctx, (S.mode === 'run' ? 'TIDE LEFT ' : 'TIDE ') + mm + ':' + String(ss).padStart(2, '0'),
-          1010, 23, '700 13px Verdana', left < 20 && S.mode === 'run' ? COL.accent : COL.paper, 'right');
+          1010, 23, '700 13px Verdana, system-ui, sans-serif', left < 20 && S.mode === 'run' ? COL.accent : COL.paper, 'right');
       }
       const cost = S.cost;
       let starStr = '';
@@ -378,10 +392,15 @@
         starStr = '  ' + '★'.repeat(stars) + '☆'.repeat(3 - stars);
       }
       text(ctx, 'COST ' + cost + (S.contract.par ? ' / PAR ' + S.contract.par : '') + starStr,
-        1196, 23, '700 12px Verdana', COL.paper, 'right');
+        1196, 23, '700 12px Verdana, system-ui, sans-serif', COL.paper, 'right');
     }
-    button(ctx, S, 'act:sound', 1200, 52, 34, 26, S.muted ? '✕♪' : '♪', { font: '700 13px Verdana' });
-    button(ctx, S, 'act:motion', 1158, 52, 34, 26, '≈', { font: '700 13px Verdana', active: S.reducedMotion });
+    button(ctx, S, 'act:sound', 1200, 52, 34, 26, S.muted ? '✕♪' : '♪', { font: '700 13px Verdana, system-ui, sans-serif' });
+    button(ctx, S, 'act:motion', 1158, 52, 34, 26, '≈', { font: '700 13px Verdana, system-ui, sans-serif', active: S.reducedMotion });
+    button(ctx, S, 'act:help', 1116, 52, 34, 26, '?', { font: '700 13px Verdana, system-ui, sans-serif', active: S.showHelp });
+    if (S.screen === 'game') {
+      button(ctx, S, 'act:zoomin', 1074, 52, 34, 26, '+', { font: '700 14px Verdana, system-ui, sans-serif', active: S.zoom > 1.01 });
+      button(ctx, S, 'act:zoomout', 1032, 52, 34, 26, '–', { font: '700 14px Verdana, system-ui, sans-serif', active: S.zoom <= 1.01 });
+    }
   }
 
   function drawTideGauge(ctx, S) {
@@ -396,21 +415,24 @@
     // Tide range + zone markers.
     ctx.fillStyle = COL.paperDim;
     ctx.fillRect(x - 3, map(c.tide.to), 3, 2); ctx.fillRect(x - 3, map(c.tide.from), 3, 2);
+    text(ctx, 'HI', x - 6, map(c.tide.to), '700 8px Verdana, system-ui, sans-serif', COL.paperDim, 'right');
+    text(ctx, 'LO', x - 6, map(c.tide.from), '700 8px Verdana, system-ui, sans-serif', COL.paperDim, 'right');
     if (c.zone) {
       ctx.fillStyle = COL.accent;
       ctx.fillRect(x + 27, map(c.zone.y1), 3, Math.max(2, map(c.zone.y0) - map(c.zone.y1)));
     }
     const rising = S.waterTrend > 0.004, falling = S.waterTrend < -0.004;
-    text(ctx, rising ? '▲' : falling ? '▼' : '◆', x + 13, y0 - 14, '12px Verdana', COL.seaLight, 'center');
-    text(ctx, 'TIDE', x + 13, y1 + 14, '700 9px Verdana', COL.paperDim, 'center');
+    text(ctx, rising ? '▲' : falling ? '▼' : '◆', x + 13, y0 - 14, '12px Verdana, system-ui, sans-serif', COL.seaLight, 'center');
+    text(ctx, 'TIDE', x + 13, y1 + 14, '700 9px Verdana, system-ui, sans-serif', COL.paperDim, 'center');
   }
 
   function drawBottomBar(ctx, S) {
     rect(ctx, 0, 656, W, 64, 'rgba(13,20,24,0.97)');
     const colours = { info: COL.paper, warn: COL.warn, bad: COL.accent, good: COL.good };
-    text(ctx, S.message || '', 160, 678, '12px Verdana', colours[S.messageKind || 'info']);
-    text(ctx, S.subMessage || '', 160, 698, '10px Verdana', COL.paperDim);
+    text(ctx, S.message || '', 160, 678, '12px Verdana, system-ui, sans-serif', colours[S.messageKind || 'info']);
+    text(ctx, S.subMessage || '', 160, 698, '10px Verdana, system-ui, sans-serif', COL.paperDim);
     if (S.screen === 'game') {
+      button(ctx, S, 'act:contracts', 8, 668, 140, 40, '« CONTRACTS', { font: '700 11px Verdana, system-ui, sans-serif' });
       if (S.mode === 'build') {
         button(ctx, S, 'act:run', 1058, 668, 96, 40, '▶ RUN', { active: true });
         button(ctx, S, 'act:clear', 952, 668, 96, 40, 'CLEAR', {});
@@ -439,14 +461,14 @@
     ctx.lineWidth = 2; ctx.setLineDash([8, 5]);
     ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
     ctx.setLineDash([]);
-    text(ctx, 'DELIVERY', x0 + 8, y0 + 13, '700 11px Verdana', COL.accent);
+    text(ctx, 'DELIVERY', x0 + 8, y0 + 13, '700 11px Verdana, system-ui, sans-serif', COL.accent);
     if (S.hold > 0) {
       const frac = Math.min(1, S.hold / 2);
       ctx.fillStyle = 'rgba(13,20,24,0.8)';
       ctx.fillRect(x0 + 6, y1 - 20, 110, 14);
       ctx.fillStyle = COL.good;
       ctx.fillRect(x0 + 8, y1 - 18, 106 * frac, 10);
-      text(ctx, 'HOLD ' + S.hold.toFixed(1) + 's', x0 + 61, y1 - 34, '700 10px Verdana', COL.good, 'center');
+      text(ctx, 'HOLD ' + S.hold.toFixed(1) + 's', x0 + 61, y1 - 34, '700 10px Verdana, system-ui, sans-serif', COL.good, 'center');
     }
   }
 
@@ -461,8 +483,8 @@
     drawWater(ctx, S);
     ctx.fillStyle = 'rgba(10,17,21,0.45)';
     ctx.fillRect(0, 0, W, H);
-    text(ctx, 'TIDEWRIGHT', W / 2, 108, '700 64px Georgia', COL.paper, 'center');
-    text(ctx, 'the tide is the engine — build the machine that lets it work', W / 2, 152, 'italic 17px Georgia', COL.paperDim, 'center');
+    text(ctx, 'TIDEWRIGHT', W / 2, 108, '700 64px Georgia, "Times New Roman", serif', COL.paper, 'center');
+    text(ctx, 'the tide is the engine — build the machine that lets it work', W / 2, 152, 'italic 17px Georgia, "Times New Roman", serif', COL.paperDim, 'center');
     const cards = S.contracts;
     const cw = 264, gap = 18, total = cards.length * cw + (cards.length - 1) * gap;
     let x = (W - total) / 2;
@@ -471,10 +493,10 @@
       S.hit.push({ id: 'contract:' + i, x, y, w: cw, h: hh });
       ctx.fillStyle = 'rgba(16,27,33,0.92)'; ctx.fillRect(x, y, cw, hh);
       ctx.strokeStyle = 'rgba(205,191,163,0.55)'; ctx.lineWidth = 1.5; ctx.strokeRect(x + 0.5, y + 0.5, cw - 1, hh - 1);
-      text(ctx, c.id === 'free-harbour' ? 'FREE HARBOUR' : c.name.split('—')[0].trim().toUpperCase(), x + 18, y + 32, '700 15px Georgia', COL.paper);
-      text(ctx, c.id === 'free-harbour' ? '' : c.name.split('—')[1].trim(), x + 18, y + 54, 'italic 13px Georgia', COL.seaLight);
+      text(ctx, c.id === 'free-harbour' ? 'FREE HARBOUR' : c.name.split('—')[0].trim().toUpperCase(), x + 18, y + 32, '700 15px Georgia, "Times New Roman", serif', COL.paper);
+      text(ctx, c.id === 'free-harbour' ? '' : c.name.split('—')[1].trim(), x + 18, y + 54, 'italic 13px Georgia, "Times New Roman", serif', COL.seaLight);
       // Wrap the goal.
-      ctx.font = '12px Verdana'; ctx.fillStyle = COL.paperDim; ctx.textAlign = 'left';
+      ctx.font = '12px Verdana, system-ui, sans-serif'; ctx.fillStyle = COL.paperDim; ctx.textAlign = 'left';
       const words = c.goal.split(' ');
       let line = '', ly = y + 92;
       for (const w of words) {
@@ -482,33 +504,33 @@
         line += w + ' ';
       }
       ctx.fillText(line, x + 18, ly);
-      if (c.par) text(ctx, 'PAR COST ' + c.par, x + 18, y + hh - 64, '700 12px Verdana', COL.paper);
+      if (c.par) text(ctx, 'PAR COST ' + c.par, x + 18, y + hh - 64, '700 12px Verdana, system-ui, sans-serif', COL.paper);
       const best = S.best[c.id] || 0;
-      text(ctx, c.id === 'free-harbour' ? 'no contract — open water' : best ? '★'.repeat(best) + '☆'.repeat(3 - best) : 'not yet delivered', x + 18, y + hh - 40, '13px Verdana', best ? COL.warn : COL.paperDim);
-      text(ctx, 'CLICK TO OPEN', x + cw / 2, y + hh - 14, '700 10px Verdana', COL.seaLight, 'center');
+      text(ctx, c.id === 'free-harbour' ? 'no contract — open water' : best ? '★'.repeat(best) + '☆'.repeat(3 - best) : 'not yet delivered', x + 18, y + hh - 40, '13px Verdana, system-ui, sans-serif', best ? COL.warn : COL.paperDim);
+      text(ctx, 'CLICK TO OPEN', x + cw / 2, y + hh - 14, '700 10px Verdana, system-ui, sans-serif', COL.seaLight, 'center');
       x += cw + gap;
     });
-    text(ctx, 'Build frozen, then RUN and work the winches live.  M sound · arrows are not used — the mouse is the hand.', W / 2, 560, '12px Verdana', COL.paperDim, 'center');
-    text(ctx, 'Every contract here has been sailed by its own reference rig. Yours can differ — the tide does not mind.', W / 2, 584, 'italic 12px Georgia', COL.paperDim, 'center');
+    text(ctx, 'Build frozen, then RUN and work the winches live.  M sound · arrows are not used — the mouse is the hand.', W / 2, 560, '12px Verdana, system-ui, sans-serif', COL.paperDim, 'center');
+    text(ctx, 'Every contract here has been sailed by its own reference rig. Yours can differ — the tide does not mind.', W / 2, 584, 'italic 12px Georgia, "Times New Roman", serif', COL.paperDim, 'center');
   }
 
   function drawDone(ctx, S) {
-    ctx.fillStyle = 'rgba(10,17,21,0.55)';
+    ctx.fillStyle = 'rgba(10,17,21,0.42)';
     ctx.fillRect(FIELD.x, FIELD.y, FIELD.w, FIELD.h);
     const x = W / 2 - 210, y = 210, w = 420, h = 250;
     ctx.fillStyle = 'rgba(16,27,33,0.96)'; ctx.fillRect(x, y, w, h);
     ctx.strokeStyle = COL.good; ctx.lineWidth = 2; ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
-    text(ctx, S.result.failed ? 'THE TIDE IS SPENT' : 'CONTRACT COMPLETE', W / 2, y + 44, '700 24px Georgia', S.result.failed ? COL.accent : COL.paper, 'center');
+    text(ctx, S.result.failed ? 'THE TIDE IS SPENT' : 'CONTRACT COMPLETE', W / 2, y + 44, '700 24px Georgia, "Times New Roman", serif', S.result.failed ? COL.accent : COL.paper, 'center');
     if (!S.result.failed) {
       const stars = S.result.stars;
-      text(ctx, '★'.repeat(stars) + '☆'.repeat(3 - stars), W / 2, y + 86, '30px Verdana', COL.warn, 'center');
+      text(ctx, '★'.repeat(stars) + '☆'.repeat(3 - stars), W / 2, y + 86, '30px Verdana, system-ui, sans-serif', COL.warn, 'center');
       text(ctx, 'delivered in ' + S.result.time.toFixed(1) + 's · rig cost ' + S.result.cost + (S.contract.par ? ' · par ' + S.contract.par : ''),
-        W / 2, y + 122, '13px Verdana', COL.paperDim, 'center');
+        W / 2, y + 122, '13px Verdana, system-ui, sans-serif', COL.paperDim, 'center');
       text(ctx, S.result.stars === 3 ? 'Nothing wasted. The harbour approves.' : S.result.stars === 2 ? 'Delivered, with timber to spare next time.' : 'Delivered. A leaner rig earns more stars.',
-        W / 2, y + 148, 'italic 12px Georgia', COL.paperDim, 'center');
+        W / 2, y + 148, 'italic 12px Georgia, "Times New Roman", serif', COL.paperDim, 'center');
     } else {
-      text(ctx, 'The crate never settled in the delivery zone.', W / 2, y + 96, '13px Verdana', COL.paperDim, 'center');
-      text(ctx, 'Reset keeps your blueprint exactly — change one thing.', W / 2, y + 120, 'italic 12px Georgia', COL.paperDim, 'center');
+      text(ctx, 'The crate never settled in the delivery zone.', W / 2, y + 96, '13px Verdana, system-ui, sans-serif', COL.paperDim, 'center');
+      text(ctx, 'Reset keeps your blueprint exactly — change one thing.', W / 2, y + 120, 'italic 12px Georgia, "Times New Roman", serif', COL.paperDim, 'center');
     }
     if (!S.result.failed && S.contractIndex < 2) button(ctx, S, 'act:next', x + 36, y + h - 62, 150, 40, 'NEXT CONTRACT', { active: true });
     button(ctx, S, 'act:replay', x + (S.result.failed || S.contractIndex >= 2 ? 36 : 204), y + h - 62, 150, 40, 'RUN IT AGAIN', {});
@@ -518,27 +540,29 @@
   function drawHelp(ctx, S) {
     ctx.fillStyle = 'rgba(10,17,21,0.82)';
     ctx.fillRect(0, 0, W, H);
-    const x = W / 2 - 300, y = 120, w = 600, h = 430;
+    const x = W / 2 - 300, y = 100, w = 600, h = 470;
     ctx.fillStyle = 'rgba(16,27,33,0.98)'; ctx.fillRect(x, y, w, h);
     ctx.strokeStyle = 'rgba(205,191,163,0.6)'; ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
-    text(ctx, 'HOW THE HARBOUR WORKS', W / 2, y + 36, '700 19px Georgia', COL.paper, 'center');
+    text(ctx, 'HOW THE HARBOUR WORKS', W / 2, y + 36, '700 19px Georgia, "Times New Roman", serif', COL.paper, 'center');
     const lines = [
       'BUILD, frozen: pick a tool, click the water to place it.',
       'Connectors (Bolt, Hinge, Cable, Winch) join two things:',
-      'click the first, then the second. Bolts freeze a pose and',
-      'can snap under load. Cables only pull. A winch reels —',
-      'rated 75 N of hanging load, and buoyancy counts: a load',
-      'the tide is lifting is a load the winch can move.',
+      'click the first, then the second. Bolts and hinges join',
+      'things that touch. Cables and winches only ever pull.',
+      'A winch is rated 75 N of hanging load — and the rating',
+      'counts the whole assembly bolted to the load. Buoyancy',
+      'counts too: a load the tide lifts is a load it can move.',
       '',
       'RUN: the tide schedule runs. Click a winch drum to cycle',
       'REEL → HOLD → PAY OUT. The crate must rest inside the',
-      'delivery zone, slow, for a full 2 seconds.',
+      'delivery zone, slow, for a full unbroken 2 seconds.',
       '',
       'RESET restores your exact blueprint. Nothing is tidied.',
-      'Watch the floats’ draft, the crate’s tilt, and bolt colour:',
-      'amber is strain, red is about to let go.',
+      '+ / − zoom: the camera follows the crate. « CONTRACTS',
+      'in the corner takes you back to the contract cards.',
+      'Watch bolt colour: amber is strain, red is about to go.',
     ];
-    ctx.font = '13px Verdana'; ctx.fillStyle = COL.paperDim; ctx.textAlign = 'left';
+    ctx.font = '13px Verdana, system-ui, sans-serif'; ctx.fillStyle = COL.paperDim; ctx.textAlign = 'left';
     lines.forEach((ln, i) => ctx.fillText(ln, x + 42, y + 78 + i * 21));
     button(ctx, S, 'act:help', x + w - 130, y + h - 56, 100, 36, 'CLOSE', { active: true });
   }
@@ -554,6 +578,12 @@
       if (S.showHelp) drawHelp(ctx, S);
       return;
     }
+    // The world is clipped to the field: zoomed in, nothing may spill
+    // over the toolbar or the gauge — those panels are drawn after.
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(FIELD.x, FIELD.y, FIELD.w, FIELD.h);
+    ctx.clip();
     drawBackground(ctx, S);
     drawZone(ctx, S);
     // Statics first, then cables, then parts, then hardware.
@@ -631,8 +661,9 @@
     if (S.paused && !S.noVeil) {
       ctx.fillStyle = 'rgba(10,17,21,0.4)';
       ctx.fillRect(FIELD.x, FIELD.y, FIELD.w, FIELD.h);
-      text(ctx, 'PAUSED', W / 2, 300, '700 34px Georgia', COL.paper, 'center');
+      text(ctx, 'PAUSED', W / 2, 300, '700 34px Georgia, "Times New Roman", serif', COL.paper, 'center');
     }
+    ctx.restore();
     drawToolbar(ctx, S);
     drawTopBar(ctx, S);
     drawTideGauge(ctx, S);
@@ -642,6 +673,6 @@
     void wy;
   }
 
-  const api = { draw, sx, sy, toWorld, COL, FIELD, SCALE };
+  const api = { draw, sx, sy, toWorld, setView, COL, FIELD, get SCALE() { return SCALE; } };
   global.TIDEWRIGHT_RENDER = api;
 })(typeof window !== 'undefined' ? window : globalThis);

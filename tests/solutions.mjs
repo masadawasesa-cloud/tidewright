@@ -50,9 +50,15 @@ const SOLUTIONS = {
     return { bp, play: 'holdInZone' };
   },
   'heavy-reach'(contract) {
+    // The repaired contract: two winches and the tide, in that order.
+    // The gantry winch stalls dry (80 N against its 75 N rating) and
+    // can only lift once the flood is under the crate; then the ledge
+    // winch swings the hanging crate over the ledge, and both pay out
+    // to set it down. The script plays the phases a player would.
     const bp = Parts.emptyBlueprint();
+    bp.links.push({ kind: 'winch', a: 'gantry', b: 'crate', aLocal: { x: -2.6, y: -0.12 }, bLocal: { x: 0, y: 0.35 } });
     bp.links.push({ kind: 'winch', a: 'postM', b: 'crate', aLocal: { x: 0, y: 0.2 }, bLocal: { x: 0.3, y: 0.3 } });
-    return { bp, play: 'holdInZone' };
+    return { bp, play: 'heavyReach' };
   },
 };
 
@@ -69,6 +75,8 @@ for (const contract of CONTRACTS) {
   const built = Parts.buildWorld(P, h, contract, bp);
   const crate = built.crate;
   let prevY = h.waterY, hold = 0, successAt = -1, held = false;
+  let phase = 0;
+  if (play === 'heavyReach') built.winches[1].mode = 'hold'; // ledge winch waits for the lift
   const steps = Math.round(contract.timeLimit / STEP);
   for (let i = 0; i < steps; i++) {
     h.step(STEP);
@@ -87,12 +95,35 @@ for (const contract of CONTRACTS) {
       for (const w of built.winches) w.mode = 'hold';
       held = true;
     }
+    if (play === 'heavyReach') {
+      const [gantry, ledge] = built.winches;
+      if (phase === 0 && p.y > 0.6) { ledge.mode = 'in'; phase = 1; }        // lifted: swing it over
+      else if (phase === 1 && p.x > 10.85 && p.y > 1.15) {                     // over the ledge: set it down
+        gantry.mode = 'out'; ledge.mode = 'out'; phase = 2;
+      } else if (phase === 2) {
+        let resting = false;
+        for (let e = crate.getContactList(); e; e = e.next) {
+          if (e.other === built.bodies.ledge && e.contact && e.contact.isTouching()) resting = true;
+        }
+        if (resting && Math.hypot(v.x, v.y) < 0.3) { gantry.mode = 'hold'; ledge.mode = 'hold'; phase = 3; }
+      }
+      // During the swing the gantry must pay out, or its rope pins the
+      // crate to a circle around the beam end.
+      if (phase === 1) gantry.mode = 'out';
+    }
     const calm = Math.hypot(v.x, v.y) < 0.2 && Math.abs(crate.getAngularVelocity()) < 0.3;
-    if (inside && calm) {
+    let supported = true;
+    if (contract.support && built.bodies[contract.support]) {
+      supported = false;
+      for (let e = crate.getContactList(); e; e = e.next) {
+        if (e.other === built.bodies[contract.support] && e.contact && e.contact.isTouching()) supported = true;
+      }
+    }
+    if (inside && calm && supported) {
       hold += STEP;
       if (hold >= 2 && successAt < 0) { successAt = h.time; break; }
     } else {
-      hold = Math.max(0, hold - STEP);
+      hold = 0;
     }
   }
   const cost = Parts.blueprintCost(bp);

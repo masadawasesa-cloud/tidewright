@@ -56,12 +56,19 @@
     return null;
   }
 
-  function placementValid(S, kind, x, y, angle) {
+  // One geometry validator for spawn, drag and rotate: the ghost box
+  // is the part's ROTATED extents, and the part being moved is ignored
+  // (it is allowed to overlap its own previous pose).
+  function placementValid(S, kind, x, y, angle, ignoreId) {
     const t = Parts.TOOLS[kind];
     if (x < -16.9 || x > 16.9 || y < -8.2 || y > 10.0) return false;
-    if (y - t.h / 2 < S.contract.floorY + 0.02) return false;
-    const ghost = { x0: x - t.w / 2, x1: x + t.w / 2, y0: y - t.h / 2, y1: y + t.h / 2 };
+    const a = angle || 0;
+    const ex = (t.w / 2) * Math.abs(Math.cos(a)) + (t.h / 2) * Math.abs(Math.sin(a));
+    const ey = (t.w / 2) * Math.abs(Math.sin(a)) + (t.h / 2) * Math.abs(Math.cos(a));
+    if (y - ey < S.contract.floorY + 0.02) return false;
+    const ghost = { x0: x - ex, x1: x + ex, y0: y - ey, y1: y + ey };
     for (const key of Object.keys(S.built.bodies)) {
+      if (key === ignoreId) continue;
       const b = S.built.bodies[key];
       if (aabbGap(ghost, aabb(b)) <= 0.001) {
         // Overlap: allowed only as a resting touch, not a deep interpenetration.
@@ -131,6 +138,10 @@
         return false;
       }
       if (t && t.type === 'part') {
+        if (S.blueprint.parts.length >= Parts.MAX_PARTS) {
+          S.setMessage('The slipway is full — ' + Parts.MAX_PARTS + ' parts is the harbour limit.', 'warn');
+          return false;
+        }
         ed.updateGhost(S);
         if (S.ghost && S.ghost.valid) {
           S.pushUndo();
@@ -160,13 +171,22 @@
         }
         const bodyB = S.built.bodies[key];
         const localB = toLocal(bodyB, wx, wy);
-        if (S.tool === 'bolt') {
+        if (S.tool === 'bolt' || S.tool === 'hinge') {
+          // A rigid connector joins things that actually touch — a
+          // small tolerance for a resting contact, not an air gap.
           const gap = aabbGap(aabb(S.built.bodies[S.pendingLink.key]), aabb(bodyB));
-          if (gap > 0.9) {
-            S.setMessage('A bolt freezes the pose where two things touch — these are too far apart.', 'warn');
+          if (gap > 0.35) {
+            S.setMessage((S.tool === 'bolt'
+              ? 'A bolt freezes the pose where two things touch — these are too far apart.'
+              : 'A hinge pins two things that touch — these are too far apart.'), 'warn');
             S.pendingLink = null;
             return false;
           }
+        }
+        if (S.blueprint.links.length >= Parts.MAX_LINKS) {
+          S.setMessage('Connector limit reached — ' + Parts.MAX_LINKS + ' is the harbour limit.', 'warn');
+          S.pendingLink = null;
+          return false;
         }
         S.pushUndo();
         const link = { kind: S.tool, a: S.pendingLink.key, b: key, aLocal: S.pendingLink.local, bLocal: localB };
@@ -184,14 +204,21 @@
       if (ed.drag) {
         const part = S.blueprint.parts.find(p => p.id === ed.drag.id);
         if (part) {
-          part.x = Math.round((wx + ed.drag.dx) * 20) / 20;
-          part.y = Math.round((wy + ed.drag.dy) * 20) / 20;
-          if (!ed.drag.moved) {
-            const n = removeLinksTouching(S, ed.drag.id);
-            if (n) S.setMessage('Moving a part removes its connectors — their anchors belonged to the old pose.', 'warn');
-            ed.drag.moved = true;
+          const nx = Math.round((wx + ed.drag.dx) * 20) / 20;
+          const ny = Math.round((wy + ed.drag.dy) * 20) / 20;
+          // A drag may not push a part into stone or another part: an
+          // invalid target simply does not take — the part stays at
+          // its last valid pose instead of starting the run embedded.
+          if ((nx !== part.x || ny !== part.y) &&
+              placementValid(S, part.kind, nx, ny, part.angle || 0, part.id)) {
+            part.x = nx; part.y = ny;
+            if (!ed.drag.moved) {
+              const n = removeLinksTouching(S, ed.drag.id);
+              if (n) S.setMessage('Moving a part removes its connectors — their anchors belonged to the old pose.', 'warn');
+              ed.drag.moved = true;
+            }
+            S.rebuild();
           }
-          S.rebuild();
         }
         return;
       }
@@ -201,14 +228,20 @@
     ed.pointerUp = function (S) {
       if (ed.drag) { ed.drag = null; S.save(); }
     };
+    ed.clearDrag = function () { ed.drag = null; };
 
     ed.rotateSelected = function (S, dir) {
       const A = global.TIDEWRIGHT_AUDIO;
       if (S.selection && S.selection.partId) {
         const part = S.blueprint.parts.find(p => p.id === S.selection.partId);
         if (part) {
+          const next = (part.angle || 0) + dir * Math.PI / 12;
+          if (!placementValid(S, part.kind, part.x, part.y, next, part.id)) {
+            S.setMessage('No room to rotate it there — it would end inside something.', 'warn');
+            return;
+          }
           S.pushUndo();
-          part.angle = (part.angle || 0) + dir * Math.PI / 12;
+          part.angle = next;
           const n = removeLinksTouching(S, part.id);
           if (n) S.setMessage('Rotating a part removes its connectors.', 'warn');
           A.click(); S.rebuild();
@@ -249,6 +282,6 @@
     return ed;
   }
 
-  const api = { createEditor, pickBody, pointInBody, toLocal };
+  const api = { createEditor, pickBody, pointInBody, toLocal, placementValid };
   global.TIDEWRIGHT_EDITOR = api;
 })(typeof window !== 'undefined' ? window : globalThis);

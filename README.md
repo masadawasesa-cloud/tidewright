@@ -33,9 +33,12 @@ vendored beside it.
    alone loses; rig the winch from the far post and haul the crate
    across, then hold it in the pocket.
 3. **Heavy Reach** — a crate too heavy for the winch while it sits dry
-   on its rock. Buoyancy counts toward the winch's 75 N rating, so the
-   tide has to be under the load before the drum can pull. Land it on
-   the stone ledge and leave it there as the water falls.
+   on its rock: 80 N against a 75 N drum, and the drum stalls. Rig two
+   winches — one from the overhead gantry beam, one from the ledge
+   post. Buoyancy counts toward the rating, so only once the flood is
+   under the crate can the gantry winch lift it; then swing it over
+   the ledge on the second winch and set it down, resting on the
+   stone, as the water falls.
 
 Plus **Free Harbour**: no contract, no clock — build, break, save and
 export your blueprints as JSON.
@@ -48,7 +51,11 @@ export your blueprints as JSON.
   moving water (which is what makes the tidal current carry floating
   work), tension-only rope cables, bolts that break only under
   *sustained* overload, and a winch whose motor is rated on the
-  hanging load — gravity minus buoyancy, along the cable.
+  hanging load of the whole assembly jointed to its load end —
+  gravity minus buoyancy, along the cable. The rating counts
+  everything bolted to the load, never depends on which end was
+  clicked first, and the cable is worked one-sidedly: a slack winch
+  pulls nothing and pushes nothing.
 - **Reset is exact** — a design is plain data (parts + links). Running,
   resetting and undoing all rebuild the world from that data, so Reset
   Build restores your blueprint to the centimetre, never a tidied
@@ -57,12 +64,23 @@ export your blueprints as JSON.
   waterline, bolts change colour as their reaction force climbs
   toward the breaking budget, a stalled winch says so, and the tide
   gauge carries the delivery band next to the water level.
+- **A camera that follows the work** — +/− zooms the view; zoomed
+  in, the camera eases after the crate so the machine stays the
+  subject. « CONTRACTS returns to the contract cards at any time,
+  and Help is a modal panel: while it is up, nothing underneath it
+  can be clicked by accident.
 
 Every contract in this entry was first completed by a scripted
 reference rig running the same physics headless (`tests/`), and the
 physics core has its own acceptance suite: a float that settles at
 exactly its density ratio, a deck that deepens its draft under load,
 a cable that pulls but never pushes, a winch that stalls honestly.
+A third suite (`tests/adversarial.mjs`) holds the regression tests
+written from an external audit of the first submitted build: the
+winch rating with its endpoints reversed, a slack winch cable under
+zero gravity, Heavy Reach attempted with the tide frozen low (it
+must fail), and the blueprint importer fed the malformed files the
+audit fed it.
 
 ## Layout
 
@@ -73,10 +91,11 @@ a cable that pulls but never pushes, a winch that stalls honestly.
   main), engine in `game/vendor/`.
 - `tests/` — the physics acceptance gate and the contract
   completability gate, both runnable headless with Node.
-- `screenshots/` — four frames from the game's own canvas: a raft
-  mid-lift on the flood, a winch rigged in the editor, a bolt letting
-  go under an overload it was never rated for, and a delivered
-  contract.
+- `screenshots/` — four frames from the game's own canvas, taken
+  through the game's zoom camera: a five-float raft mid-lift on the
+  flood, a collar and hinged arm being rigged in the editor, a bolt
+  letting go under an overload it was never rated for, and Heavy
+  Reach delivered — the heavy crate resting on the ledge.
 
 ## Licence
 
