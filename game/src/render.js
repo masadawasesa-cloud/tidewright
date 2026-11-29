@@ -180,6 +180,10 @@
       ctx.fillStyle = 'rgba(255,255,255,0.28)';
       ctx.beginPath(); ctx.arc(0, 0, 3, 0, Math.PI * 2); ctx.fill();
     } else if (kind === 'crate') {
+      // A pale halo first: the crate is the cargo every contract is
+      // about, and it must not lose to the floats around it.
+      ctx.strokeStyle = 'rgba(243,233,210,0.45)'; ctx.lineWidth = 1.5;
+      ctx.strokeRect(x - 2.5, y - 2.5, wpx + 5, hpx + 5);
       rect(ctx, x, y, wpx, hpx, S.contract && S.contract.heavy ? '#7a4a22' : COL.crate);
       ctx.strokeStyle = COL.crateDark; ctx.lineWidth = 3; ctx.strokeRect(x + 1, y + 1, wpx - 2, hpx - 2);
       ctx.strokeStyle = 'rgba(80,50,18,0.65)'; ctx.lineWidth = 1.5;
@@ -217,6 +221,11 @@
     if (isWinch && rec.winch) maxLen = rec.winch.target;
     const sag = Math.max(0, Math.min(0.7, (maxLen - dist) * 0.4));
     const mx = (ax + bx) / 2, my = (ay + by) / 2 + sag * SCALE;
+    // A pale underlay first: a dark cable across dark water and a
+    // dark skyline otherwise vanishes at judging size.
+    ctx.strokeStyle = 'rgba(207,238,245,0.25)';
+    ctx.lineWidth = isWinch ? 4.4 : 3.8;
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.quadraticCurveTo(mx, my, bx, by); ctx.stroke();
     ctx.strokeStyle = isWinch ? '#2b2b26' : 'rgba(43,43,38,0.9)';
     ctx.lineWidth = isWinch ? 2.4 : 1.8;
     ctx.beginPath(); ctx.moveTo(ax, ay); ctx.quadraticCurveTo(mx, my, bx, by); ctx.stroke();
@@ -436,10 +445,12 @@
   function drawWinchChips(ctx, S) {
     if (S.screen !== 'game' || S.mode !== 'run' || !S.built) return;
     const recs = S.built.links.filter(l => l.spec.kind === 'winch');
-    let x = 14;
+    let x = 152;
     recs.slice(0, 4).forEach((rec, i) => {
       const w = rec.winch;
-      const name = WINCH_NAMES[rec.spec.a] || String(rec.spec.a).toUpperCase();
+      // Name the chip for the static anchor, whichever end it is on.
+      const anchorId = WINCH_NAMES[rec.spec.a] ? rec.spec.a : (WINCH_NAMES[rec.spec.b] ? rec.spec.b : rec.spec.a);
+      const name = WINCH_NAMES[anchorId] || String(anchorId).toUpperCase();
       const mode = w.mode === 'in' ? 'REELING IN' : w.mode === 'hold' ? 'HOLDING' : 'PAYING OUT';
       const label = '⚙ ' + name + ' · ' + mode + (w.stalled ? ' · STALLED' : '');
       button(ctx, S, 'winch:' + i, x, 52, 208, 26, label, { font: '700 10px Verdana, system-ui, sans-serif', active: w.mode === 'in' });

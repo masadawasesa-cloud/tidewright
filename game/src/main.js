@@ -503,7 +503,7 @@
     const bp = Parts.emptyBlueprint();
     const c = contract.crate;
     const spots = [
-      { x: c.x - 0.95, y: c.y + 0.05 }, { x: c.x + 0.95, y: c.y + 0.05 }, { x: c.x, y: c.y + 0.68 },
+      { x: c.x - 0.95, y: c.y + 0.05 }, { x: c.x + 0.95, y: c.y + 0.05 }, { x: c.x, y: c.y + 0.70 },
     ];
     for (const s of spots) {
       const id = 'p' + bp.nextId++;
@@ -520,7 +520,7 @@
     const c = contract.crate;
     const [leftFloat, rightFloat, topFloat] = bp.parts;
     const deckId = 'p' + bp.nextId++;
-    bp.parts.push({ id: deckId, kind: 'timber', x: c.x, y: c.y + 1.03, angle: 0 });
+    bp.parts.push({ id: deckId, kind: 'timber', x: c.x, y: c.y + 1.05, angle: 0 });
     bp.links.push({ kind: 'bolt', a: topFloat.id, b: deckId, aLocal: { x: 0, y: 0 }, bLocal: { x: 0, y: 0 } });
     for (const [dx, host] of [[-2.25, leftFloat], [2.25, rightFloat]]) {
       const id = 'p' + bp.nextId++;
@@ -531,13 +531,40 @@
   }
 
   // Every staged fixture must be a rig the player could actually
-  // build: each part's opening pose has to pass the editor's own
-  // placement validator against the freshly built world, itself
-  // ignored. Published on window for the capture tooling to assert.
+  // build with the editor's own hands, in three senses: each part's
+  // opening pose passes the editor's placement validator; each bolt
+  // or hinge joins two things the editor's touch rule (AABB gap at
+  // most 0.35 m, measured exactly as the editor measures it) would
+  // accept; and every pose sits on the grids the UI itself can reach
+  // (0.05 m drag grid, 15-degree rotation steps). Published on
+  // window for the capture tooling to assert — and to stop on.
   function shotValidity() {
     const bad = [];
+    const onGrid = v => Math.abs(v / 0.05 - Math.round(v / 0.05)) < 0.01;
     for (const part of S.blueprint.parts) {
-      if (!window.TIDEWRIGHT_EDITOR.placementValid(S, part.kind, part.x, part.y, part.angle || 0, part.id)) bad.push(part.id + ':' + part.kind);
+      if (!window.TIDEWRIGHT_EDITOR.placementValid(S, part.kind, part.x, part.y, part.angle || 0, part.id)) bad.push(part.id + ':' + part.kind + ':placement');
+      if (!onGrid(part.x) || !onGrid(part.y)) bad.push(part.id + ':' + part.kind + ':grid');
+      const steps = (part.angle || 0) / (Math.PI / 12);
+      if (Math.abs(steps - Math.round(steps)) > 0.01) bad.push(part.id + ':' + part.kind + ':rotation');
+    }
+    const boxes = {};
+    const addBox = (id, cx, cy, hw, hh, ang) => {
+      const a = Math.abs(ang || 0);
+      const ex = hw * Math.abs(Math.cos(a)) + hh * Math.abs(Math.sin(a));
+      const ey = hw * Math.abs(Math.sin(a)) + hh * Math.abs(Math.cos(a));
+      boxes[id] = { x0: cx - ex, x1: cx + ex, y0: cy - ey, y1: cy + ey };
+    };
+    for (const s of S.contract.statics) addBox(s.id, s.x, s.y, s.hw, s.hh, 0);
+    const cs = S.contract.heavy ? Parts.HEAVY_CRATE : Parts.CRATE;
+    addBox('crate', S.contract.crate.x, S.contract.crate.y, cs.w / 2, cs.h / 2, 0);
+    for (const part of S.blueprint.parts) { const t = Parts.TOOLS[part.kind]; addBox(part.id, part.x, part.y, t.w / 2, t.h / 2, part.angle || 0); }
+    const gapOf = (a, b) => Math.hypot(
+      Math.max(0, Math.max(a.x0 - b.x1, b.x0 - a.x1)),
+      Math.max(0, Math.max(a.y0 - b.y1, b.y0 - a.y1)));
+    for (const link of S.blueprint.links) {
+      if (link.kind !== 'bolt' && link.kind !== 'hinge') continue;
+      const A = boxes[link.a], B = boxes[link.b];
+      if (A && B && gapOf(A, B) > 0.35) bad.push('link:' + link.kind + ':' + link.a + '-' + link.b + ':gap' + gapOf(A, B).toFixed(2));
     }
     window.__twShotValidity = bad;
     return bad;
@@ -567,8 +594,8 @@
       // the build frame shows three connector kinds at once.
       const c = S.contract.crate;
       const armId = 'p' + S.blueprint.nextId++;
-      S.blueprint.parts.push({ id: armId, kind: 'timber', x: c.x - 1.55, y: c.y + 0.7, angle: 0.35 });
-      S.blueprint.links.push({ kind: 'hinge', a: 'crate', b: armId, aLocal: { x: -0.3, y: 0.3 }, bLocal: { x: 0.8, y: 0 }, pivot: { x: c.x - 0.72, y: c.y + 0.62 } });
+      S.blueprint.parts.push({ id: armId, kind: 'timber', x: c.x - 1.55, y: c.y + 0.7, angle: Math.PI / 12 });
+      S.blueprint.links.push({ kind: 'hinge', a: 'crate', b: armId, aLocal: { x: -0.3, y: 0.3 }, bLocal: { x: 0.8, y: 0 }, pivot: { x: c.x - 0.70, y: c.y + 0.60 } });
       S.blueprint.links.push({ kind: 'winch', a: 'postR', b: 'crate', aLocal: { x: 0, y: 0.2 }, bLocal: { x: 0.3, y: 0.3 } });
       rebuild(); S.cost = Parts.blueprintCost(S.blueprint);
       shotValidity();
@@ -591,12 +618,12 @@
       // The beam now touches the post it hangs from.
       const bp = Parts.emptyBlueprint();
       const beamId = 'p' + bp.nextId++;
-      bp.parts.push({ id: beamId, kind: 'timber', x: 13.1, y: 2.32, angle: 0 });
+      bp.parts.push({ id: beamId, kind: 'timber', x: 13.1, y: 2.30, angle: 0 });
       bp.links.push({ kind: 'bolt', a: 'postR', b: beamId, aLocal: { x: 0, y: 0 }, bLocal: { x: 0, y: 0 } });
       let prev = beamId;
       for (let i = 0; i < 13; i++) {
         const id = 'p' + bp.nextId++;
-        bp.parts.push({ id, kind: 'ballast', x: 12.9, y: 1.55 - i * 0.58, angle: 0 });
+        bp.parts.push({ id, kind: 'ballast', x: 12.9, y: 1.65 - i * 0.60, angle: 0 });
         bp.links.push({ kind: 'bolt', a: prev, b: id, aLocal: { x: 0, y: 0 }, bLocal: { x: 0, y: 0 } });
         prev = id;
       }
@@ -604,11 +631,11 @@
       startRun();
       shotValidity();
       S.zoom = 2.05;
-      S.camPin = { x: 11.6, y: -1.0 };
+      S.camPin = { x: 11.8, y: -1.7 };
       S.camX = S.camPin.x; S.camY = S.camPin.y;
       let guard = 0;
       while (guard++ < 60 * 20 && S.harbour.brokenBolts.length === 0) stepRun(P.STEP);
-      for (let i = 0; i < 30; i++) stepRun(P.STEP);
+      for (let i = 0; i < 25; i++) stepRun(P.STEP);
       S.frozen = true;
       setMessage('A bolt let go — thirteen ballast blocks were more than one bolt could swear to.', 'bad');
     } else if (name === 'result') {
