@@ -566,8 +566,46 @@
       const A = boxes[link.a], B = boxes[link.b];
       if (A && B && gapOf(A, B) > 0.35) bad.push('link:' + link.kind + ':' + link.a + '-' + link.b + ':gap' + gapOf(A, B).toFixed(2));
     }
+    // A hinge must be one the Hinge tool could have clicked into
+    // being: the editor records the pivot from a click ON the first
+    // body and derives aLocal from that same click, while bLocal is
+    // a click on the second body. Anything else is a pivot floating
+    // in the air between the two — planck would still swing on it,
+    // but no player's hand ever put it there.
+    const poseOf = id => {
+      if (id === 'crate') return { x: S.contract.crate.x, y: S.contract.crate.y, ang: 0, hw: cs.w / 2, hh: cs.h / 2 };
+      const st = S.contract.statics.find(s => s.id === id);
+      if (st) return { x: st.x, y: st.y, ang: 0, hw: st.hw, hh: st.hh };
+      const part = S.blueprint.parts.find(p => p.id === id);
+      if (part) { const t = Parts.TOOLS[part.kind]; return { x: part.x, y: part.y, ang: part.angle || 0, hw: t.w / 2, hh: t.h / 2 }; }
+      return null;
+    };
+    const toLocalOf = (pose, wx, wy) => {
+      const dx = wx - pose.x, dy = wy - pose.y;
+      const co = Math.cos(pose.ang), si = Math.sin(pose.ang);
+      return { x: dx * co + dy * si, y: -dx * si + dy * co };
+    };
+    for (const link of S.blueprint.links) {
+      if (link.kind !== 'hinge' || !link.pivot) continue;
+      const pa = poseOf(link.a), pb = poseOf(link.b);
+      if (!pa || !pb) continue;
+      const lp = toLocalOf(pa, link.pivot.x, link.pivot.y);
+      if (Math.abs(lp.x) > pa.hw + 0.001 || Math.abs(lp.y) > pa.hh + 0.001) bad.push('link:hinge:' + link.a + '-' + link.b + ':pivot-off-body');
+      if (link.aLocal && (Math.abs(lp.x - link.aLocal.x) > 0.01 || Math.abs(lp.y - link.aLocal.y) > 0.01)) bad.push('link:hinge:' + link.a + '-' + link.b + ':pivot-anchor-mismatch');
+      if (link.bLocal && (Math.abs(link.bLocal.x) > pb.hw + 0.001 || Math.abs(link.bLocal.y) > pb.hh + 0.001)) bad.push('link:hinge:' + link.a + '-' + link.b + ':blocal-off-body');
+    }
     window.__twShotValidity = bad;
     return bad;
+  }
+
+  // The staging guard the validator's comment always promised: a
+  // fixture that fails shotValidity is not staged at all — no frozen
+  // frame, no screenshot, just the refusal on the record.
+  function stagingLegal() {
+    if (!window.__twShotValidity || !window.__twShotValidity.length) return true;
+    S.shotAborted = window.__twShotValidity.slice();
+    setMessage('Staging refused — fixture is not editor-buildable: ' + S.shotAborted[0], 'warn');
+    return false;
   }
 
   function stageShot(name) {
@@ -577,6 +615,7 @@
       S.zoom = 2.05;
       startRun();
       shotValidity();
+      if (!stagingLegal()) return;
       let guard = 0;
       while (guard++ < 60 * 45) {
         stepRun(P.STEP);
@@ -595,10 +634,11 @@
       const c = S.contract.crate;
       const armId = 'p' + S.blueprint.nextId++;
       S.blueprint.parts.push({ id: armId, kind: 'timber', x: c.x - 1.55, y: c.y + 0.7, angle: Math.PI / 12 });
-      S.blueprint.links.push({ kind: 'hinge', a: 'crate', b: armId, aLocal: { x: -0.3, y: 0.3 }, bLocal: { x: 0.8, y: 0 }, pivot: { x: c.x - 0.70, y: c.y + 0.60 } });
+      S.blueprint.links.push({ kind: 'hinge', a: 'crate', b: armId, aLocal: { x: -0.3, y: 0.3 }, bLocal: { x: 0.8, y: 0 }, pivot: { x: c.x - 0.30, y: c.y + 0.30 } });
       S.blueprint.links.push({ kind: 'winch', a: 'postR', b: 'crate', aLocal: { x: 0, y: 0.2 }, bLocal: { x: 0.3, y: 0.3 } });
       rebuild(); S.cost = Parts.blueprintCost(S.blueprint);
       shotValidity();
+      if (!stagingLegal()) return;
       // Full-basin framing: the build frame must show the load AND the
       // far-post anchor the winch pulls from, with the cable between.
       S.zoom = 1.15;
@@ -630,8 +670,9 @@
       S.blueprint = bp;
       startRun();
       shotValidity();
-      S.zoom = 2.05;
-      S.camPin = { x: 11.8, y: -1.7 };
+      if (!stagingLegal()) return;
+      S.zoom = 1.85;
+      S.camPin = { x: 11.8, y: -1.25 };
       S.camX = S.camPin.x; S.camY = S.camPin.y;
       let guard = 0;
       while (guard++ < 60 * 20 && S.harbour.brokenBolts.length === 0) stepRun(P.STEP);
@@ -647,6 +688,7 @@
       S.blueprint = bp;
       startRun();
       shotValidity();
+      if (!stagingLegal()) return;
       S.zoom = 2.05;
       S.camPin = { x: 7.1, y: 4.2 };
       S.camX = S.camPin.x; S.camY = S.camPin.y;
@@ -667,6 +709,10 @@
         }
         if (phase === 1) gantry.mode = 'out';
       }
+      // The delivered crate at rest: clear any landing squash left
+      // over from the set-down so the proof frame shows the cargo's
+      // true shape, the way it reads a second later anyway.
+      S.squash = 0;
     }
     window.__twShot = name;
   }
