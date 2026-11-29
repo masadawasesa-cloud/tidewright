@@ -81,4 +81,4 @@ a cable that pulls but never pushes, a winch that stalls honestly.
 ## Licence
 
 MIT — see `LICENSE`. Planck.js is vendored under its own MIT licence
-(Erin Catto, Ali Shakiba).
+(Copyright (c) Erin Catto, Ali Shakiba).
