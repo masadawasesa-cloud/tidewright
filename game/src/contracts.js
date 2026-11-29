@@ -73,6 +73,7 @@
       currentBias: 0,
       zone: { x0: 10.8, y0: 1.4, x1: 13.2, y1: 3.4 },
       support: 'ledge',
+      requireFalling: true,
       par: 8,
       timeLimit: 200,
     },

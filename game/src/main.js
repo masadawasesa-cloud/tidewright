@@ -7,7 +7,8 @@
  * never patched, so Reset means the same thing everywhere: your exact
  * design, again. The success rule is the one the reference rigs were
  * tested against: crate centre in the zone, slower than 0.2 m/s and
- * 0.3 rad/s, held for a full two seconds.
+ * 0.3 rad/s, held for a full two seconds — and, on Heavy Reach, the
+ * hold counts only while the tide is falling, as its goal promises.
  */
 
 (function () {
@@ -41,7 +42,7 @@
     selection: null,
     mouse: { sx: 0, sy: 0, wx: 0, wy: 0 },
     message: '', messageKind: 'info', subMessage: '',
-    runTime: 0, hold: 0, cost: 0,
+    runTime: 0, hold: 0, cost: 0, fallWait: false,
     trails: new Map(), particles: [], rings: [],
     squash: 0, waterTrend: 0,
     reducedMotion: false, muted: Audio.isMuted(),
@@ -135,7 +136,7 @@
   function startRun() {
     rebuild();
     clearTransient();
-    S.mode = 'run'; S.paused = false; S.runTime = 0; S.hold = 0; S.result = null;
+    S.mode = 'run'; S.paused = false; S.runTime = 0; S.hold = 0; S.fallWait = false; S.result = null;
     setMessage('The tide is running. Click a winch drum to reel, hold, or pay out.', 'info',
       S.contract.id === 'free-harbour' ? 'Free harbour — no clock, no zone. Reset when you are done.' : S.contract.hint);
     Audio.click();
@@ -281,6 +282,10 @@
     // continuous — the moment the crate leaves the zone or stirs, the
     // count starts over. A contract with a named support also demands
     // the crate actually rest on it, not dangle in the zone on a rope.
+    // A contract whose goal names the falling tide (Heavy Reach:
+    // "leave it resting there as the tide falls") also demands the
+    // water actually be falling while the hold runs — resting on the
+    // flood proves nothing about the ebb.
     const c = S.contract;
     if (c.zone) {
       const crate = S.built.crate;
@@ -295,7 +300,14 @@
           if (e.other === supportBody && e.contact && e.contact.isTouching()) { supported = true; break; }
         }
       }
-      if (inside && calm && supported) {
+      const tideOk = !c.requireFalling || S.waterTrend < -0.004;
+      if (inside && calm && supported && !tideOk && !S.fallWait) {
+        S.fallWait = true;
+        setMessage('Resting on the ledge — now it must stay there as the tide falls.', 'warn',
+          'The hold only counts while the water is falling. Watch the tide gauge.');
+      }
+      if (!inside) S.fallWait = false;
+      if (inside && calm && supported && tideOk) {
         S.hold += dt;
         if (S.hold >= 2) { finishRun(false); return; }
       } else {
@@ -321,6 +333,19 @@
     Audio.unlock();
     if (id.startsWith('tool:')) { S.tool = id.slice(5); S.pendingLink = null; Audio.click(); return; }
     if (id.startsWith('contract:')) { loadContract(parseInt(id.slice(9), 10)); Audio.click(); return; }
+    if (id.startsWith('winch:')) {
+      // A HUD winch chip: the same cycle as clicking the drum itself,
+      // for when the drum is off-screen at the far anchor.
+      const recs = (S.built ? S.built.links : []).filter(l => l.spec.kind === 'winch');
+      const rec = recs[parseInt(id.slice(6), 10)];
+      if (rec && rec.winch) {
+        const w = rec.winch;
+        w.mode = w.mode === 'in' ? 'hold' : w.mode === 'hold' ? 'out' : 'in';
+        setMessage('Winch: ' + (w.mode === 'in' ? 'REELING IN' : w.mode === 'hold' ? 'HOLDING' : 'PAYING OUT') + '.', 'info');
+        Audio.click();
+      }
+      return;
+    }
     switch (id) {
       case 'act:contracts': backToContracts(); Audio.click(); break;
       case 'act:zoomin': S.zoom = Math.min(2.05, S.zoom * 1.45); Audio.click(); break;
@@ -495,7 +520,7 @@
     const c = contract.crate;
     const [leftFloat, rightFloat, topFloat] = bp.parts;
     const deckId = 'p' + bp.nextId++;
-    bp.parts.push({ id: deckId, kind: 'timber', x: c.x, y: c.y + 0.95, angle: 0 });
+    bp.parts.push({ id: deckId, kind: 'timber', x: c.x, y: c.y + 1.03, angle: 0 });
     bp.links.push({ kind: 'bolt', a: topFloat.id, b: deckId, aLocal: { x: 0, y: 0 }, bLocal: { x: 0, y: 0 } });
     for (const [dx, host] of [[-2.25, leftFloat], [2.25, rightFloat]]) {
       const id = 'p' + bp.nextId++;
@@ -505,12 +530,26 @@
     return bp;
   }
 
+  // Every staged fixture must be a rig the player could actually
+  // build: each part's opening pose has to pass the editor's own
+  // placement validator against the freshly built world, itself
+  // ignored. Published on window for the capture tooling to assert.
+  function shotValidity() {
+    const bad = [];
+    for (const part of S.blueprint.parts) {
+      if (!window.TIDEWRIGHT_EDITOR.placementValid(S, part.kind, part.x, part.y, part.angle || 0, part.id)) bad.push(part.id + ':' + part.kind);
+    }
+    window.__twShotValidity = bad;
+    return bad;
+  }
+
   function stageShot(name) {
     if (name === 'cover') {
       loadContract(0);
       S.blueprint = bigRaftBlueprint(S.contract);
       S.zoom = 2.05;
       startRun();
+      shotValidity();
       let guard = 0;
       while (guard++ < 60 * 45) {
         stepRun(P.STEP);
@@ -532,8 +571,11 @@
       S.blueprint.links.push({ kind: 'hinge', a: 'crate', b: armId, aLocal: { x: -0.3, y: 0.3 }, bLocal: { x: 0.8, y: 0 }, pivot: { x: c.x - 0.72, y: c.y + 0.62 } });
       S.blueprint.links.push({ kind: 'winch', a: 'postR', b: 'crate', aLocal: { x: 0, y: 0.2 }, bLocal: { x: 0.3, y: 0.3 } });
       rebuild(); S.cost = Parts.blueprintCost(S.blueprint);
-      S.zoom = 2.05;
-      S.camPin = { x: -6.2, y: -4.4 };
+      shotValidity();
+      // Full-basin framing: the build frame must show the load AND the
+      // far-post anchor the winch pulls from, with the cable between.
+      S.zoom = 1.15;
+      S.camPin = { x: 1.9, y: -1.7 };
       S.camX = S.camPin.x; S.camY = S.camPin.y;
       S.tool = 'float';
       S.mouse.wx = -5.0; S.mouse.wy = -4.6;
@@ -549,19 +591,20 @@
       // The beam now touches the post it hangs from.
       const bp = Parts.emptyBlueprint();
       const beamId = 'p' + bp.nextId++;
-      bp.parts.push({ id: beamId, kind: 'timber', x: 13.3, y: 2.0, angle: 0 });
+      bp.parts.push({ id: beamId, kind: 'timber', x: 13.1, y: 2.32, angle: 0 });
       bp.links.push({ kind: 'bolt', a: 'postR', b: beamId, aLocal: { x: 0, y: 0 }, bLocal: { x: 0, y: 0 } });
       let prev = beamId;
       for (let i = 0; i < 13; i++) {
         const id = 'p' + bp.nextId++;
-        bp.parts.push({ id, kind: 'ballast', x: 12.9, y: 1.3 - i * 0.58, angle: 0 });
+        bp.parts.push({ id, kind: 'ballast', x: 12.9, y: 1.55 - i * 0.58, angle: 0 });
         bp.links.push({ kind: 'bolt', a: prev, b: id, aLocal: { x: 0, y: 0 }, bLocal: { x: 0, y: 0 } });
         prev = id;
       }
       S.blueprint = bp;
       startRun();
+      shotValidity();
       S.zoom = 2.05;
-      S.camPin = { x: 9, y: 0.85 };
+      S.camPin = { x: 11.6, y: -1.0 };
       S.camX = S.camPin.x; S.camY = S.camPin.y;
       let guard = 0;
       while (guard++ < 60 * 20 && S.harbour.brokenBolts.length === 0) stepRun(P.STEP);
@@ -576,6 +619,7 @@
       bp.links.push({ kind: 'winch', a: 'postM', b: 'crate', aLocal: { x: 0, y: 0.2 }, bLocal: { x: 0.3, y: 0.3 } });
       S.blueprint = bp;
       startRun();
+      shotValidity();
       S.zoom = 2.05;
       S.camPin = { x: 7.1, y: 4.2 };
       S.camX = S.camPin.x; S.camY = S.camPin.y;

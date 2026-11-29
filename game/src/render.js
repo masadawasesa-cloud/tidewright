@@ -382,7 +382,7 @@
       if (S.contract.timeLimit) {
         const left = Math.max(0, S.contract.timeLimit - S.runTime);
         const mm = Math.floor(left / 60), ss = Math.floor(left % 60);
-        text(ctx, (S.mode === 'run' ? 'TIDE LEFT ' : 'TIDE ') + mm + ':' + String(ss).padStart(2, '0'),
+        text(ctx, (S.mode === 'run' ? 'TIME LEFT ' : 'TIME ') + mm + ':' + String(ss).padStart(2, '0'),
           1010, 23, '700 13px Verdana, system-ui, sans-serif', left < 20 && S.mode === 'run' ? COL.accent : COL.paper, 'right');
       }
       const cost = S.cost;
@@ -422,8 +422,29 @@
       ctx.fillRect(x + 27, map(c.zone.y1), 3, Math.max(2, map(c.zone.y0) - map(c.zone.y1)));
     }
     const rising = S.waterTrend > 0.004, falling = S.waterTrend < -0.004;
+    text(ctx, rising ? 'RISING' : falling ? 'FALLING' : 'SLACK', x + 13, y0 - 28, '700 9px Verdana, system-ui, sans-serif', rising || falling ? COL.seaLight : COL.paperDim, 'center');
     text(ctx, rising ? '▲' : falling ? '▼' : '◆', x + 13, y0 - 14, '12px Verdana, system-ui, sans-serif', COL.seaLight, 'center');
     text(ctx, 'TIDE', x + 13, y1 + 14, '700 9px Verdana, system-ui, sans-serif', COL.paperDim, 'center');
+  }
+
+  const WINCH_NAMES = { postR: 'FAR POST', postL: 'NEAR POST', postM: 'LEDGE POST', gantry: 'GANTRY', gpost: 'GANTRY POST', quayR: 'RIGHT QUAY', quayL: 'LEFT QUAY', ledge: 'LEDGE', plinth: 'PLINTH' };
+
+  // One chip per rigged winch, under the top bar: the anchor's name,
+  // its mode, and a click target that cycles the mode — the drum's
+  // own control, reachable even when the drum itself is off-screen
+  // at the far end of the basin.
+  function drawWinchChips(ctx, S) {
+    if (S.screen !== 'game' || S.mode !== 'run' || !S.built) return;
+    const recs = S.built.links.filter(l => l.spec.kind === 'winch');
+    let x = 14;
+    recs.slice(0, 4).forEach((rec, i) => {
+      const w = rec.winch;
+      const name = WINCH_NAMES[rec.spec.a] || String(rec.spec.a).toUpperCase();
+      const mode = w.mode === 'in' ? 'REELING IN' : w.mode === 'hold' ? 'HOLDING' : 'PAYING OUT';
+      const label = '⚙ ' + name + ' · ' + mode + (w.stalled ? ' · STALLED' : '');
+      button(ctx, S, 'winch:' + i, x, 52, 208, 26, label, { font: '700 10px Verdana, system-ui, sans-serif', active: w.mode === 'in' });
+      x += 216;
+    });
   }
 
   function drawBottomBar(ctx, S) {
@@ -515,26 +536,27 @@
   }
 
   function drawDone(ctx, S) {
-    ctx.fillStyle = 'rgba(10,17,21,0.42)';
-    ctx.fillRect(FIELD.x, FIELD.y, FIELD.w, FIELD.h);
-    const x = W / 2 - 210, y = 210, w = 420, h = 250;
-    ctx.fillStyle = 'rgba(16,27,33,0.96)'; ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = COL.good; ctx.lineWidth = 2; ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
-    text(ctx, S.result.failed ? 'THE TIDE IS SPENT' : 'CONTRACT COMPLETE', W / 2, y + 44, '700 24px Georgia, "Times New Roman", serif', S.result.failed ? COL.accent : COL.paper, 'center');
+    // A compact panel in the top-left, over open water: the world —
+    // the machine and the ledge it delivered to — stays lit and
+    // visible behind the verdict instead of being veiled by it.
+    const x = 24, y = 64, w = 392, h = 208;
+    ctx.fillStyle = 'rgba(16,27,33,0.94)'; ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = S.result.failed ? COL.accent : COL.good; ctx.lineWidth = 2; ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+    text(ctx, S.result.failed ? 'THE TIDE IS SPENT' : 'CONTRACT COMPLETE', x + 22, y + 40, '700 21px Georgia, \"Times New Roman\", serif', S.result.failed ? COL.accent : COL.paper);
     if (!S.result.failed) {
       const stars = S.result.stars;
-      text(ctx, '★'.repeat(stars) + '☆'.repeat(3 - stars), W / 2, y + 86, '30px Verdana, system-ui, sans-serif', COL.warn, 'center');
+      text(ctx, '★'.repeat(stars) + '☆'.repeat(3 - stars), x + 22, y + 76, '24px Verdana, system-ui, sans-serif', COL.warn);
       text(ctx, 'delivered in ' + S.result.time.toFixed(1) + 's · rig cost ' + S.result.cost + (S.contract.par ? ' · par ' + S.contract.par : ''),
-        W / 2, y + 122, '13px Verdana, system-ui, sans-serif', COL.paperDim, 'center');
+        x + 22, y + 106, '12px Verdana, system-ui, sans-serif', COL.paperDim);
       text(ctx, S.result.stars === 3 ? 'Nothing wasted. The harbour approves.' : S.result.stars === 2 ? 'Delivered, with timber to spare next time.' : 'Delivered. A leaner rig earns more stars.',
-        W / 2, y + 148, 'italic 12px Georgia, "Times New Roman", serif', COL.paperDim, 'center');
+        x + 22, y + 130, 'italic 12px Georgia, \"Times New Roman\", serif', COL.paperDim);
     } else {
-      text(ctx, 'The crate never settled in the delivery zone.', W / 2, y + 96, '13px Verdana, system-ui, sans-serif', COL.paperDim, 'center');
-      text(ctx, 'Reset keeps your blueprint exactly — change one thing.', W / 2, y + 120, 'italic 12px Georgia, "Times New Roman", serif', COL.paperDim, 'center');
+      text(ctx, 'The crate never settled in the delivery zone.', x + 22, y + 82, '12px Verdana, system-ui, sans-serif', COL.paperDim);
+      text(ctx, 'Reset keeps your blueprint exactly — change one thing.', x + 22, y + 106, 'italic 12px Georgia, \"Times New Roman\", serif', COL.paperDim);
     }
-    if (!S.result.failed && S.contractIndex < 2) button(ctx, S, 'act:next', x + 36, y + h - 62, 150, 40, 'NEXT CONTRACT', { active: true });
-    button(ctx, S, 'act:replay', x + (S.result.failed || S.contractIndex >= 2 ? 36 : 204), y + h - 62, 150, 40, 'RUN IT AGAIN', {});
-    if (S.result.failed) button(ctx, S, 'act:edit', x + 204, y + h - 62, 150, 40, 'BACK TO BUILD', { active: true });
+    if (!S.result.failed && S.contractIndex < 2) button(ctx, S, 'act:next', x + 22, y + h - 58, 160, 40, 'NEXT CONTRACT', { active: true });
+    button(ctx, S, 'act:replay', x + (S.result.failed || S.contractIndex >= 2 ? 22 : 198), y + h - 58, 160, 40, 'RUN IT AGAIN', {});
+    if (S.result.failed) button(ctx, S, 'act:edit', x + 198, y + h - 58, 160, 40, 'BACK TO BUILD', { active: true });
   }
 
   function drawHelp(ctx, S) {
@@ -666,6 +688,7 @@
     ctx.restore();
     drawToolbar(ctx, S);
     drawTopBar(ctx, S);
+    drawWinchChips(ctx, S);
     drawTideGauge(ctx, S);
     drawBottomBar(ctx, S);
     if (S.mode === 'done') drawDone(ctx, S);

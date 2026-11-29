@@ -119,7 +119,10 @@ for (const contract of CONTRACTS) {
         if (e.other === built.bodies[contract.support] && e.contact && e.contact.isTouching()) supported = true;
       }
     }
-    if (inside && calm && supported) {
+    // Mirror of the game's rule, including Heavy Reach's falling-tide
+    // clause: the hold counts only while the water is falling.
+    const tideOk = !contract.requireFalling || deriv < -0.004;
+    if (inside && calm && supported && tideOk) {
       hold += STEP;
       if (hold >= 2 && successAt < 0) { successAt = h.time; break; }
     } else {
