@@ -41,7 +41,12 @@ vendored beside it.
    stone, as the water falls.
 
 Plus **Free Harbour**: no contract, no clock — build, break, save and
-export your blueprints as JSON.
+export your blueprints as JSON. Free Harbour also hosts the **Pontoon
+Test**, a three-step experiment with the harbour's own tools: ride a
+hinged pontoon through a tide cycle, load it until the deck drowns,
+then fix the design — more flotation where the load sits — and prove
+the fix over a full cycle. Your own blueprint is stashed when the
+test opens and handed back untouched when it closes.
 
 ## How it works
 

@@ -46,7 +46,7 @@
     trails: new Map(), particles: [], rings: [],
     squash: 0, waterTrend: 0,
     reducedMotion: false, muted: Audio.isMuted(),
-    showHelp: false, result: null,
+    showHelp: false, result: null, exp: null,
     zoom: 1, camX: 0, camY: 0.79, camPin: null,
     hit: [], best, time: 0,
   };
@@ -54,6 +54,10 @@
 
   // ---- persistence ---------------------------------------------------------
   function save() {
+    // Inside the pontoon experiment the player's own Free Harbour
+    // blueprint is sacred: nothing the test does is ever written
+    // over it. The stash is restored (and saved) on exit instead.
+    if (S.exp) return;
     try { localStorage.setItem('tw-bp-' + S.contract.id, JSON.stringify(S.blueprint)); } catch (e) { /* ignore */ }
   }
   function loadSaved(id) {
@@ -122,6 +126,12 @@
   }
 
   function loadContract(i) {
+    if (S.exp) {
+      // Leaving mid-experiment: hand the player's stashed blueprint
+      // straight back to its save slot, untouched by the test.
+      try { localStorage.setItem('tw-bp-free-harbour', JSON.stringify(S.exp.stash)); } catch (e) { /* ignore */ }
+      S.exp = null;
+    }
     S.contractIndex = i;
     S.contract = Contracts[i];
     S.blueprint = loadSaved(S.contract.id);
@@ -147,6 +157,155 @@
     rebuild();
     clearTransient();
     setMessage('Back on the slipway — your blueprint, exactly as you left it.', 'info', S.contract.hint);
+    if (S.exp && S.exp.lastRun) {
+      const exp = S.exp, outcome = exp.lastRun;
+      exp.lastRun = null; exp.awashTicks = 0;
+      if (outcome === 'noload') {
+        setMessage('The load came off — the test is whether the pontoon carries it.', 'warn',
+          'USE THE LAB FIX restores the load, or bolt two ballast blocks back on amidships yourself.');
+      } else if (outcome === 'awash' && exp.phase !== 'done') {
+        setMessage('That is the failure: the deck went under amidships.', 'bad',
+          exp.phase === 'try'
+            ? 'Even the empty deck drowned — check every hinge is fitted.'
+            : 'The flotation was sized for an empty deck. Put flotation under the load and brace across the hinges — or take the lab fix.');
+      } else if (outcome === 'held' && exp.phase === 'try') {
+        setMessage('The empty pontoon rides the tide. Now press ADD THE LOAD and watch it fail.', 'good');
+      } else if (outcome === 'held') {
+        setMessage('It held a full tide cycle under load. Experiment complete.', 'good',
+          'EXIT TEST hands your own blueprint back, exactly as you left it.');
+      }
+    }
+  }
+
+  // ---- the pontoon experiment (Free Harbour) ------------------------------------------------
+  // One directed experiment, built from the owner's proof-lab
+  // blueprints — themselves assembled with the editor's own tools:
+  // ride the empty pontoon, spoil it with a load, fix the design,
+  // and prove the fix over a full tide cycle. The player's own Free
+  // Harbour blueprint is stashed on entry and restored on exit;
+  // save() refuses to write while the test is open.
+  const PONTOON_PARTS = [
+    ['p1', 'timber', -12.75, 2.25], ['p2', 'float', -12.75, 1.75], ['p3', 'timber', -10.75, 2.25], ['p4', 'float', -10.75, 1.75],
+    ['p5', 'timber', -8.75, 2.25], ['p6', 'float', -8.75, 1.75], ['p7', 'timber', -6.75, 2.25], ['p8', 'float', -6.75, 1.75],
+    ['p9', 'timber', -4.75, 2.25], ['p10', 'float', -4.75, 1.75], ['p11', 'timber', -2.75, 2.25], ['p12', 'float', -2.75, 1.75],
+  ];
+  const PONTOON_LINKS = [
+    ['bolt', 'p1', 'p2'], ['hinge', 'quayL', 'p1', -13.65, 2.15], ['bolt', 'p3', 'p4'], ['hinge', 'p1', 'p3', -11.9, 2.25],
+    ['bolt', 'p5', 'p6'], ['hinge', 'p3', 'p5', -9.9, 2.25], ['bolt', 'p7', 'p8'], ['hinge', 'p5', 'p7', -7.9, 2.25],
+    ['bolt', 'p9', 'p10'], ['hinge', 'p7', 'p9', -5.9, 2.25], ['bolt', 'p11', 'p12'], ['hinge', 'p9', 'p11', -3.9, 2.25],
+  ];
+  function pontoonBp(extraParts, extraLinks) {
+    const bp = Parts.emptyBlueprint();
+    for (const [id, kind, x, y] of PONTOON_PARTS.concat(extraParts)) bp.parts.push({ id, kind, x, y, angle: 0 });
+    for (const [kind, a, b, px, py] of PONTOON_LINKS.concat(extraLinks)) {
+      const link = { kind, a, b, aLocal: { x: 0, y: 0 }, bLocal: { x: 0, y: 0 } };
+      if (kind === 'hinge') {
+        link.pivot = { x: px, y: py };
+        // The locals the editor recorded for these very clicks: the
+        // quay pin at its corner, deck pins at the timbers' ends.
+        if (a === 'quayL') { link.aLocal = { x: 1.75, y: 4.3 }; link.bLocal = { x: -0.85, y: 0 }; }
+        else { link.aLocal = { x: 0.85, y: 0 }; link.bLocal = { x: -0.85, y: 0 }; }
+      }
+      bp.links.push(link);
+    }
+    bp.nextId = bp.parts.length + 1;
+    return bp;
+  }
+  const pontoonA = () => pontoonBp([], []);
+  const pontoonB = () => pontoonBp(
+    [['p13', 'ballast', -6.75, 2.75], ['p14', 'ballast', -6.75, 3.5]],
+    [['bolt', 'p7', 'p13'], ['bolt', 'p13', 'p14']]);
+  const pontoonC = () => pontoonBp(
+    [['p13', 'ballast', -6.75, 2.75], ['p14', 'ballast', -6.75, 3.5],
+     ['p15', 'float', -9.75, 1], ['p16', 'float', -7.75, 1], ['p17', 'float', -5.75, 1], ['p18', 'float', -3.75, 1]],
+    [['bolt', 'p7', 'p13'], ['bolt', 'p13', 'p14'], ['bolt', 'p4', 'p15'], ['bolt', 'p6', 'p15'],
+     ['bolt', 'p6', 'p16'], ['bolt', 'p8', 'p16'], ['bolt', 'p8', 'p17'], ['bolt', 'p10', 'p17'],
+     ['bolt', 'p10', 'p18'], ['bolt', 'p12', 'p18']]);
+
+  function expStart() {
+    S.exp = { phase: 'try', stash: Parts.cloneBlueprint(S.blueprint), lastRun: null, awashTicks: 0 };
+    undoStack.length = 0; redoStack.length = 0;
+    S.blueprint = pontoonA();
+    S.mode = 'build'; S.paused = false; S.result = null;
+    rebuild();
+    clearTransient();
+    setMessage('Pontoon test, 1 of 3 — the empty pontoon. RUN it through a tide cycle.', 'info',
+      'Six hinged deck segments on floats, pinned to the quay. It should flex and keep its deck dry.');
+    Audio.click();
+  }
+  function expLoad() {
+    if (!S.exp) return;
+    S.exp.phase = 'loaded'; S.exp.lastRun = null; S.exp.awashTicks = 0; S.exp.loadX = -6.75;
+    S.blueprint = pontoonB();
+    rebuild();
+    clearTransient();
+    setMessage('Pontoon test, 2 of 3 — the load goes on. RUN it and watch the middle.', 'warn',
+      'Two ballast blocks amidships. The flotation was sized for an empty deck — that is the point.');
+    Audio.click();
+  }
+  function expFix() {
+    if (!S.exp) return;
+    S.exp.phase = 'fix'; S.exp.lastRun = null; S.exp.awashTicks = 0;
+    S.blueprint = pontoonC();
+    rebuild();
+    clearTransient();
+    setMessage('The lab fix: four more floats under the loaded span, bolted across the hinges.', 'info',
+      'Run it for a full tide cycle. Or undo and fix it your own way — the test only cares that the loaded span stays dry.');
+    Audio.click();
+  }
+  function expExit() {
+    if (!S.exp) return;
+    const stash = S.exp.stash;
+    S.exp = null;
+    S.mode = 'build'; S.paused = false; S.result = null;
+    S.blueprint = stash;
+    rebuild();
+    clearTransient();
+    setMessage('Test closed — your own blueprint is back, exactly as you left it.', 'info', S.contract.hint);
+    Audio.click();
+  }
+  function expJudge() {
+    const exp = S.exp;
+    if (!exp || S.mode !== 'run') return;
+    // A pontoon fails by drowning, not by timer — measured on the
+    // span that carries the load (the far end of a hinged pontoon
+    // legitimately droops toward the basin at ebb, load or no
+    // load). Calibrated against the proof lab's own designs in the
+    // real physics: the empty deck's worst dip is 0.21 m, the
+    // loaded span drowns 1.17 m under, the lab fix rides 0.61 m
+    // clear. The line sits at 0.30 m under, sustained half a second.
+    if (exp.phase !== 'try' && exp.loadX != null && !exp.lastRun) {
+      const hasLoad = S.blueprint.parts.some(p => p.kind === 'ballast' && Math.abs(p.x - exp.loadX) <= 1.6);
+      if (!hasLoad) {
+        exp.lastRun = 'noload';
+        setMessage('The load came off — an empty deck proves nothing.', 'warn',
+          'The test is whether the pontoon carries the load. The lab fix puts it back.');
+        return;
+      }
+    }
+    let awash = false;
+    for (const part of S.blueprint.parts) {
+      if (part.kind !== 'timber') continue;
+      if (exp.loadX != null && exp.phase !== 'try' && Math.abs(part.x - exp.loadX) > 1.6) continue;
+      const body = S.built.bodies[part.id];
+      if (body && body.getPosition().y < S.harbour.waterY - 0.30) awash = true;
+    }
+    exp.awashTicks = awash ? exp.awashTicks + 1 : 0;
+    if (exp.awashTicks > 30 && !exp.lastRun) {
+      exp.lastRun = 'awash';
+      setMessage('The deck is awash — the span is drowning under its load.', 'bad',
+        'Reset, and rethink where the flotation sits.');
+    }
+    if (S.runTime >= S.contract.tide.period && !exp.lastRun) {
+      exp.lastRun = 'held';
+      if (exp.phase === 'try') {
+        setMessage('It rode a whole tide cycle, flexing at the hinges. Reset, then ADD THE LOAD.', 'good');
+      } else {
+        exp.phase = 'done';
+        setMessage('It held a whole tide cycle with the load on. That is a working pontoon.', 'good',
+          'EXIT TEST hands your own blueprint back, untouched.');
+      }
+    }
   }
 
   function backToContracts() {
@@ -315,6 +474,7 @@
       }
       if (c.timeLimit && S.runTime > c.timeLimit) { finishRun(true); return; }
     }
+    expJudge();
   }
 
   // ---- input ------------------------------------------------------------------------------
@@ -357,6 +517,10 @@
       case 'act:clear':
         pushUndo(); S.blueprint = Parts.emptyBlueprint(); afterBlueprintChange('Slipway cleared.'); break;
       case 'act:next': loadContract(Math.min(2, S.contractIndex + 1)); break;
+      case 'act:experiment': expStart(); break;
+      case 'exp:load': expLoad(); break;
+      case 'exp:fix': expFix(); break;
+      case 'exp:exit': expExit(); break;
       case 'act:replay': startRun(); break;
       case 'act:sound': S.muted = Audio.toggleMute(); break;
       case 'act:motion':

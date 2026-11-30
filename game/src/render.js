@@ -479,6 +479,17 @@
         button(ctx, S, 'act:export', 716, 668, 106, 40, 'EXPORT', {});
         button(ctx, S, 'act:import', 826, 668, 106, 40, 'IMPORT', {});
       }
+      if (S.contract.id === 'free-harbour') {
+        // The pontoon experiment lives on the field's edge: one
+        // entry button in build mode, its phase controls while open.
+        if (!S.exp && S.mode === 'build') {
+          button(ctx, S, 'act:experiment', 1010, 608, 190, 36, '⚗ PONTOON TEST', { active: true });
+        } else if (S.exp) {
+          button(ctx, S, 'exp:exit', 810, 608, 190, 36, 'EXIT TEST', {});
+          if (S.mode === 'build' && S.exp.phase === 'try') button(ctx, S, 'exp:load', 1010, 608, 190, 36, 'ADD THE LOAD »', { active: true });
+          if (S.mode === 'build' && S.exp.phase === 'loaded') button(ctx, S, 'exp:fix', 1010, 608, 190, 36, 'USE THE LAB FIX', { active: true });
+        }
+      }
     }
   }
 
