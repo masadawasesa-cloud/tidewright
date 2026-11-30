@@ -650,6 +650,42 @@
       Editor.updateGhost(S);
       S.selection = { body: S.built.bodies[armId], partId: armId };
       setMessage('Rig the winch from the far post — the ebb will not wait.', 'info', S.contract.hint);
+    } else if (name === 'crane') {
+      // The counterweight crane, staged in Free Harbour from the
+      // blueprint the owner first built with the editor's own tools
+      // and proved in his proof lab: two ballast counterweights
+      // bolted over the hinge walk the arm down, and a third ballast
+      // rides up on a cable at the far end. No winch, no motor —
+      // gravity does the lifting, which is the sandbox's depth
+      // showing beyond collars and contract rigs.
+      loadContract(3);
+      const bp = Parts.emptyBlueprint();
+      bp.parts.push({ id: 'p1', kind: 'timber', x: -14.95, y: 3.65, angle: 0 });
+      bp.parts.push({ id: 'p2', kind: 'timber', x: -13.15, y: 3.65, angle: 0 });
+      bp.parts.push({ id: 'p3', kind: 'ballast', x: -15.6, y: 4.05, angle: 0 });
+      bp.parts.push({ id: 'p4', kind: 'ballast', x: -15.6, y: 4.65, angle: 0 });
+      bp.parts.push({ id: 'p5', kind: 'ballast', x: -12.4, y: 3.2, angle: 0 });
+      bp.links.push({ kind: 'bolt', a: 'p1', b: 'p2', aLocal: { x: 0, y: 0 }, bLocal: { x: 0, y: 0 } });
+      bp.links.push({ kind: 'hinge', a: 'postL', b: 'p1', aLocal: { x: 0, y: 0.5 }, bLocal: { x: 0.75, y: 0 }, pivot: { x: -14.2, y: 3.25 } });
+      bp.links.push({ kind: 'bolt', a: 'p1', b: 'p3', aLocal: { x: 0, y: 0 }, bLocal: { x: 0, y: 0 } });
+      bp.links.push({ kind: 'bolt', a: 'p3', b: 'p4', aLocal: { x: 0, y: 0 }, bLocal: { x: 0, y: 0 } });
+      bp.links.push({ kind: 'cable', a: 'p2', b: 'p5', aLocal: { x: 0.85, y: 0 }, bLocal: { x: 0, y: 0.25 } });
+      bp.nextId = 6;
+      S.blueprint = bp;
+      startRun();
+      shotValidity();
+      if (!stagingLegal()) return;
+      S.zoom = 3.8;
+      S.camPin = { x: -14.0, y: 3.35 };
+      S.camX = S.camPin.x; S.camY = S.camPin.y;
+      const load = S.built.bodies.p5;
+      let guard = 0;
+      while (guard++ < 60 * 15) {
+        stepRun(P.STEP);
+        if (load.getPosition().y > 4.0) break;
+      }
+      S.frozen = true;
+      setMessage('No winch, no motor: two counterweights walk the arm down, and the load rides up.', 'info');
     } else if (name === 'stress') {
       loadContract(1);
       // An honest overload: one bolt at the post carries a timber beam and
