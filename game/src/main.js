@@ -160,7 +160,10 @@
     if (S.exp && S.exp.lastRun) {
       const exp = S.exp, outcome = exp.lastRun;
       exp.lastRun = null; exp.awashTicks = 0;
-      if (outcome === 'noload') {
+      if (outcome === 'invalid') {
+        setMessage('That run judged nothing — the pontoon or its load was missing.', 'warn',
+          'USE THE LAB FIX restores a judgeable design, or rebuild the pontoon around the load.');
+      } else if (outcome === 'noload') {
         setMessage('The load came off — the test is whether the pontoon carries it.', 'warn',
           'USE THE LAB FIX restores the load, or bolt two ballast blocks back on amidships yourself.');
       } else if (outcome === 'awash' && exp.phase !== 'done') {
@@ -223,8 +226,14 @@
      ['bolt', 'p10', 'p18'], ['bolt', 'p12', 'p18']]);
 
   function expStart() {
-    S.exp = { phase: 'try', stash: Parts.cloneBlueprint(S.blueprint), lastRun: null, awashTicks: 0 };
-    undoStack.length = 0; redoStack.length = 0;
+    // The experiment is its own workspace: the player's blueprint
+    // AND their undo/redo history are stashed, and the test starts
+    // with empty stacks, so no experiment snapshot can ever be
+    // undone into the player's own design after exit.
+    S.exp = {
+      phase: 'try', stash: Parts.cloneBlueprint(S.blueprint), lastRun: null, awashTicks: 0,
+      undoStash: undoStack.splice(0), redoStash: redoStack.splice(0),
+    };
     S.blueprint = pontoonA();
     S.mode = 'build'; S.paused = false; S.result = null;
     rebuild();
@@ -250,12 +259,17 @@
     rebuild();
     clearTransient();
     setMessage('The lab fix: four more floats under the loaded span, bolted across the hinges.', 'info',
-      'Run it for a full tide cycle. Or undo and fix it your own way — the test only cares that the loaded span stays dry.');
+      'Run it for a full tide cycle — or edit it first and run your own version; the test judges the loaded span either way.');
     Audio.click();
   }
   function expExit() {
     if (!S.exp) return;
-    const stash = S.exp.stash;
+    const exp = S.exp, stash = exp.stash;
+    // Drop every experiment snapshot and hand the player's own
+    // history back: after exit, undo moves only through their own
+    // designs, exactly as if the test had never opened.
+    undoStack.length = 0; redoStack.length = 0;
+    undoStack.push(...exp.undoStash); redoStack.push(...exp.redoStash);
     S.exp = null;
     S.mode = 'build'; S.paused = false; S.result = null;
     S.blueprint = stash;
@@ -274,13 +288,68 @@
     // real physics: the empty deck's worst dip is 0.21 m, the
     // loaded span drowns 1.17 m under, the lab fix rides 0.61 m
     // clear. The line sits at 0.30 m under, sustained half a second.
-    if (exp.phase !== 'try' && exp.loadX != null && !exp.lastRun) {
-      const hasLoad = S.blueprint.parts.some(p => p.kind === 'ballast' && Math.abs(p.x - exp.loadX) <= 1.6);
-      if (!hasLoad) {
-        exp.lastRun = 'noload';
-        setMessage('The load came off — an empty deck proves nothing.', 'warn',
-          'The test is whether the pontoon carries the load. The lab fix puts it back.');
+    if (!exp.lastRun) {
+      // Before any verdict, the thing being tested must exist: a
+      // hinged pontoon (deck, flotation, at least one hinge) and —
+      // once the load phase starts — the full test load, carried
+      // by the construction. An empty slipway used to pass by
+      // default, because nothing was there to drown.
+      const bp = S.blueprint;
+      const hasDeck = bp.parts.some(p => p.kind === 'timber');
+      const hasFloat = bp.parts.some(p => p.kind === 'float');
+      const hasHinge = bp.links.some(l => l.kind === 'hinge');
+      if (!hasDeck || !hasFloat || !hasHinge) {
+        exp.lastRun = 'invalid';
+        setMessage('The pontoon itself is gone — there is nothing here to judge.', 'warn',
+          'EXIT TEST and re-enter to restore the test rig, or rebuild a hinged pontoon on floats.');
         return;
+      }
+      if (exp.phase !== 'try' && exp.loadX != null) {
+        const loads = bp.parts.filter(p => p.kind === 'ballast' && Math.abs(p.x - exp.loadX) <= 1.6);
+        if (loads.length < 2) {
+          exp.lastRun = 'noload';
+          setMessage('The load came off — an empty deck proves nothing.', 'warn',
+            'The test load is two ballast blocks amidships. The lab fix puts them back.');
+          return;
+        }
+        const decksNear = bp.parts.some(p => p.kind === 'timber' && Math.abs(p.x - exp.loadX) <= 2.2);
+        // The load must be construction, not coincidence: some link
+        // path from a load block must reach a deck or a float.
+        const adj = new Map();
+        for (const l of bp.links) {
+          if (!adj.has(l.a)) adj.set(l.a, []);
+          if (!adj.has(l.b)) adj.set(l.b, []);
+          adj.get(l.a).push(l.b); adj.get(l.b).push(l.a);
+        }
+        const kindOf = id => { const p = bp.parts.find(q => q.id === id); return p ? p.kind : null; };
+        const seen = new Set(loads.map(p => p.id)), queue = [...seen];
+        let connected = false;
+        while (queue.length) {
+          const id = queue.pop();
+          const k = kindOf(id);
+          if (k === 'timber' || k === 'float') { connected = true; break; }
+          for (const n of adj.get(id) || []) if (!seen.has(n)) { seen.add(n); queue.push(n); }
+        }
+        if (!decksNear || !connected) {
+          exp.lastRun = 'invalid';
+          setMessage('The load is not carried by any deck — it has to ride on the pontoon.', 'warn',
+            'Bolt the load to the deck, the way the lab designs do.');
+          return;
+        }
+        // And it must be carried in fact: a load block lying on the
+        // basin floor sits metres below the waterline, while a
+        // carried one rides within a metre of it even as its span
+        // drowns (that case is the awash verdict below, not this).
+        const carried = loads.every(p => {
+          const b = S.built.bodies[p.id];
+          return b && b.getPosition().y > S.harbour.waterY - 1.2;
+        });
+        if (!carried) {
+          exp.lastRun = 'invalid';
+          setMessage('The load is in the water, not on the pontoon.', 'warn',
+            'A carried load rides with the deck. This one fell off or was never aboard.');
+          return;
+        }
       }
     }
     let awash = false;

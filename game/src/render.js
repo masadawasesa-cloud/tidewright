@@ -487,7 +487,7 @@
         } else if (S.exp) {
           button(ctx, S, 'exp:exit', 810, 608, 190, 36, 'EXIT TEST', {});
           if (S.mode === 'build' && S.exp.phase === 'try') button(ctx, S, 'exp:load', 1010, 608, 190, 36, 'ADD THE LOAD »', { active: true });
-          if (S.mode === 'build' && S.exp.phase === 'loaded') button(ctx, S, 'exp:fix', 1010, 608, 190, 36, 'USE THE LAB FIX', { active: true });
+          if (S.mode === 'build' && (S.exp.phase === 'loaded' || S.exp.phase === 'fix')) button(ctx, S, 'exp:fix', 1010, 608, 190, 36, 'USE THE LAB FIX', { active: true });
         }
       }
     }
